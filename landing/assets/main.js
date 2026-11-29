@@ -42,9 +42,15 @@
     "nav.features": "Features",
     "nav.privacy": "Privacy",
     "nav.install": "Install",
+    "nav.details": "In detail",
     "nav.github": "Life Board on GitHub",
     "lang.label": "Language",
-    "hero.title": "Your whole life on <em>one board</em>.",
+    "hero.title": "Your whole life <span class=\"dim\">on one board</span><em>.</em>",
+    "hero.available": "available for Linux",
+    "stats.features": "features in one app",
+    "stats.zero": "accounts, servers or telemetry",
+    "stats.crypto": "credentials encrypted with the system keyring",
+    "stats.mit": "open source, on GitHub",
     "hero.lead": "Tasks, calendar, goals, habits and GitHub together in one app for Linux. Everything is stored on your computer, no account needed.",
     "hero.download": "Download for Linux",
     "hero.howto": "How to install",
@@ -94,6 +100,8 @@
     "f.searchTitle": "Quick search",
     "f.search": "Press Ctrl K to find any page or command without leaving the keyboard.",
     "spot.label": "Features in detail",
+    "spot.title": "Made for your everyday life",
+    "spot.lead": "The demos below really work, with the same components as the app. Try them.",
     "dash.title": "Your day at a glance",
     "dash.lead": "The dashboard brings together today's calendar, the focus of the day, habits, mood and active goals, and you arrange the widgets your way.",
     "dash.p1": "A timeline of the day, with the next appointment highlighted",
@@ -190,7 +198,7 @@
     "inst.guideT": "Full guide",
     "inst.guide": "Migration, backing up your data, a shortcut for the AppImage and installing from source.",
     "inst.guideLink": "Open the installation guide",
-    "cta.title": "Ready to organize your routine?",
+    "cta.title": "Ready to organize <span class=\"dim\">your routine?</span>",
     "cta.lead": "Free, open source and made for Linux.",
     "cta.all": "All versions",
     "footer.tagline": "A personal dashboard to organize your life in one place.",
@@ -205,7 +213,7 @@
     "footer.privacy": "Privacy policy",
     "footer.terms": "Terms of use",
     "footer.license": "MIT license",
-    "footer.local": "Made for Linux. Your data stays with you.",
+    "footer.top": "Back to top",
     "legal.back": "Back to home",
     "legal.privacyTitle": "Privacy policy · Life Board",
     "legal.termsTitle": "Terms of use · Life Board"
@@ -1016,6 +1024,58 @@
     });
   }
 
+  /* ------------------------------------------------------- page chrome */
+
+  // Sections fade in once as they reach the screen. The head script adds the
+  // "js" class, so without JavaScript everything stays visible.
+  function initReveal() {
+    var items = $all("[data-reveal]");
+    var reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || !("IntersectionObserver" in window)) {
+      items.forEach(function (el) { el.classList.add("is-in"); });
+      return;
+    }
+    var observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (!entry.isIntersecting) return;
+        entry.target.classList.add("is-in");
+        observer.unobserve(entry.target);
+      });
+    }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
+    items.forEach(function (el) { observer.observe(el); });
+  }
+
+  // The header gets a border once the page scrolls, and the nav marks the section in view.
+  function initHeader() {
+    var header = $("[data-header]");
+    if (!header) return;
+    var onScroll = function () { header.classList.toggle("is-scrolled", window.scrollY > 8); };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    onScroll();
+
+    var links = $all('.site-nav a[href^="#"]');
+    if (!links.length || !("IntersectionObserver" in window)) return;
+    var byId = {};
+    links.forEach(function (link) { byId[link.getAttribute("href").slice(1)] = link; });
+    var visible = {};
+    var spy = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) { visible[entry.target.id] = entry.isIntersecting; });
+      var current = null;
+      links.forEach(function (link) {
+        var id = link.getAttribute("href").slice(1);
+        if (!current && visible[id]) current = id;
+      });
+      links.forEach(function (link) {
+        if (link.getAttribute("href").slice(1) === current) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      });
+    }, { rootMargin: "-40% 0px -55% 0px" });
+    Object.keys(byId).forEach(function (id) {
+      var section = document.getElementById(id);
+      if (section) spy.observe(section);
+    });
+  }
+
   /* ----------------------------------------------------------------- boot */
 
   function init() {
@@ -1033,6 +1093,8 @@
     initTimer();
     initGitHub();
     initVideo();
+    initReveal();
+    initHeader();
     onLangChange(renderWeek);
     applyLang(initial);
   }

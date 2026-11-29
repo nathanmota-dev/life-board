@@ -5,25 +5,26 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Política de privacidade · Life Board</title>
   <meta name="description" content="Como o app Life Board e este site tratam os seus dados, incluindo os dados do Google Agenda." />
-  <meta name="theme-color" content="#161616" />
+  <meta name="theme-color" content="#0a0a0b" />
   <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+  <link rel="preload" href="assets/fonts/geist.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="assets/styles.css" />
 </head>
 <body data-title-key="legal.privacyTitle">
   <a class="skip-link" href="#conteudo" data-i18n="skip">Pular para o conteúdo</a>
 
-  <header class="site-header">
+  <header class="site-header" data-header>
     <div class="container">
       <a class="brand" href="index.html">
         <span class="brand-mark" aria-hidden="true"><svg class="icon"><use href="#i-layout-dashboard" /></svg></span>
         <span>Life Board</span>
       </a>
       <div class="header-actions">
-        <a class="btn btn-ghost btn-icon" href="https://github.com/nathanmota-dev/life-board" target="_blank" rel="noopener" aria-label="Life Board no GitHub" data-i18n-attr="aria-label:nav.github"><svg class="icon icon-lg" aria-hidden="true"><use href="#i-github" /></svg></a>
-        <div class="seg lang-toggle" role="group" aria-label="Idioma" data-i18n-attr="aria-label:lang.label">
+        <div class="lang-toggle" role="group" aria-label="Idioma" data-i18n-attr="aria-label:lang.label">
           <button type="button" data-set-lang="pt" aria-pressed="true">PT</button>
           <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
         </div>
+        <a class="icon-btn" href="https://github.com/nathanmota-dev/life-board" target="_blank" rel="noopener" aria-label="Life Board no GitHub" data-i18n-attr="aria-label:nav.github"><svg class="icon" aria-hidden="true"><use href="#i-github" /></svg></a>
       </div>
     </div>
   </header>
@@ -158,7 +159,7 @@
 
   <footer class="site-footer">
     <div class="container">
-      <div class="footer-bottom" style="margin-top: 0; padding-top: 0; border-top: 0">
+      <div class="footer-bottom legal-footer">
         <span>© <span data-year>2026</span> Life Board · <span data-i18n="footer.license">Licença MIT</span></span>
         <span style="display: flex; gap: 16px">
           <a href="privacy.html" data-i18n="footer.privacy">Política de privacidade</a>
