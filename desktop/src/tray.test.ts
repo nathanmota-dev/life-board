@@ -7,14 +7,20 @@ const mocks = vi.hoisted(() => ({
   setToolTip: vi.fn(),
   setContextMenu: vi.fn(),
   setImage: vi.fn(),
+  trayHostOnBus: vi.fn(),
+  waitForTrayHost: vi.fn(),
+  created: vi.fn(),
+  destroy: vi.fn(),
 }))
 vi.mock("electron", () => ({
   app: { quit: vi.fn() },
   Menu: { buildFromTemplate: (template: unknown) => template },
   Tray: class {
+    constructor() { mocks.created() }
     setToolTip = mocks.setToolTip
     setContextMenu = mocks.setContextMenu
     setImage = mocks.setImage
+    destroy = mocks.destroy
     on() {}
   },
 }))
@@ -27,6 +33,7 @@ vi.mock("./pomodoro", () => ({
   onPomodoroChange: (listener: (state: PomodoroState) => void) => mocks.listeners.push(listener),
   dispatchPomodoro: vi.fn(),
 }))
+vi.mock("./tray-host", () => ({ trayHostOnBus: mocks.trayHostOnBus, waitForTrayHost: mocks.waitForTrayHost }))
 vi.mock("./tray-icon", () => ({ appTrayIcon: () => "app-icon", ringIcon: () => "ring-icon" }))
 
 const now = Date.UTC(2026, 10, 21, 12)
@@ -39,7 +46,7 @@ async function start(platform: NodeJS.Platform) {
   vi.stubGlobal("process", { ...process, platform })
   const { createTray } = await import("./tray")
   mocks.state = running()
-  createTray("/icon.png", vi.fn())
+  await createTray("/icon.png", vi.fn())
 }
 
 beforeEach(() => {
@@ -47,6 +54,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.useFakeTimers({ now })
   mocks.listeners.length = 0
+  mocks.trayHostOnBus.mockResolvedValue(true)
+  mocks.waitForTrayHost.mockResolvedValue(false)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -75,5 +84,48 @@ describe("tray during a running pomodoro", () => {
     expect(mocks.setToolTip).toHaveBeenCalledTimes(4)
     expect(mocks.setToolTip).toHaveBeenLastCalledWith(expect.stringContaining('"time":"14:57"'))
     expect(mocks.setContextMenu).toHaveBeenCalledOnce()
+  })
+})
+
+describe("tray creation", () => {
+  it("on Linux, rebuilds the icon when the desktop's tray host shows up after it", async () => {
+    mocks.trayHostOnBus.mockResolvedValue(false)
+    let hostAppeared = (_appeared: boolean) => {}
+    mocks.waitForTrayHost.mockReturnValue(new Promise<boolean>((resolve) => { hostAppeared = resolve }))
+    vi.stubGlobal("process", { ...process, platform: "linux" })
+    const { createTray } = await import("./tray")
+    mocks.state = running()
+
+    const created = createTray("/icon.png", vi.fn())
+    await vi.waitFor(() => expect(mocks.created).toHaveBeenCalledOnce())
+    expect(mocks.setContextMenu).toHaveBeenCalledOnce()
+
+    hostAppeared(true)
+    await created
+    expect(mocks.destroy).toHaveBeenCalledOnce()
+    expect(mocks.created).toHaveBeenCalledTimes(2)
+    expect(mocks.setContextMenu).toHaveBeenCalledTimes(2)
+    expect(mocks.setImage).toHaveBeenCalledTimes(2)
+  })
+
+  it("on Linux, keeps the first icon when no tray host shows up", async () => {
+    mocks.trayHostOnBus.mockResolvedValue(false)
+    await start("linux")
+    expect(mocks.waitForTrayHost).toHaveBeenCalledOnce()
+    expect(mocks.created).toHaveBeenCalledOnce()
+    expect(mocks.destroy).not.toHaveBeenCalled()
+  })
+
+  it("on Linux, doesn't watch for a tray host that is already there", async () => {
+    await start("linux")
+    expect(mocks.waitForTrayHost).not.toHaveBeenCalled()
+    expect(mocks.created).toHaveBeenCalledOnce()
+  })
+
+  it.each(["win32", "darwin"] as const)("on %s, creates the icon without asking D-Bus", async (platform) => {
+    await start(platform)
+    expect(mocks.trayHostOnBus).not.toHaveBeenCalled()
+    expect(mocks.waitForTrayHost).not.toHaveBeenCalled()
+    expect(mocks.created).toHaveBeenCalledOnce()
   })
 })

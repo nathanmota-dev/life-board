@@ -121,7 +121,7 @@ if (!app.requestSingleInstanceLock()) {
     registerGpuRelease()
     registerUpdates()
     registerCaptureShortcut(icon)
-    createTray(icon, showMainWindow)
+    void createTray(icon, showMainWindow)
     if (!isHiddenStartup() || openRequested) showMainWindow()
     initialized = true
 

@@ -3,6 +3,7 @@ import { onLanguageChange, t } from "./locale"
 import { dispatchPomodoro, getPomodoroState, onPomodoroChange } from "./pomodoro"
 import { remainingAt } from "./pomodoro-timer"
 import type { PomodoroState } from "./pomodoro-timer"
+import { trayHostOnBus, waitForTrayHost } from "./tray-host"
 import { appTrayIcon, ringIcon } from "./tray-icon"
 
 // The top-bar icon: shows the pomodoro's progress as a ring, its time left on
@@ -79,8 +80,9 @@ function updateMenu(state: PomodoroState, remaining: number, openRoute: (route?:
   )
 }
 
-export function createTray(iconPath: string, openRoute: (route?: string) => void) {
-  tray = new Tray(appTrayIcon(iconPath))
+export async function createTray(iconPath: string, openRoute: (route?: string) => void) {
+  // Asked before the Tray exists, so a host that Chromium misses was also missed here.
+  const hostOnBus = process.platform === "linux" ? await trayHostOnBus() : null
 
   const render = () => {
     const state = getPomodoroState()
@@ -90,19 +92,33 @@ export function createTray(iconPath: string, openRoute: (route?: string) => void
     updateMenu(state, remaining, openRoute)
   }
 
+  const build = () => {
+    tray?.destroy()
+    tray = new Tray(appTrayIcon(iconPath))
+    iconKey = ""
+    menuKey = ""
+    toolTip = ""
+    // Windows opens the app on a click; Linux and macOS show the menu instead.
+    if (process.platform === "win32") tray.on("click", () => openRoute("/pomodoro"))
+  }
+
   const sync = (state: PomodoroState) => {
     clearInterval(ticker)
     if (state.status === "running") ticker = setInterval(render, 1000)
     render()
   }
 
+  build()
   onPomodoroChange(sync)
   onLanguageChange(() => {
     menuKey = ""
     toolTip = ""
     render()
   })
-  // Windows opens the app on a click; Linux and macOS show the menu instead.
-  if (process.platform === "win32") tray.on("click", () => openRoute("/pomodoro"))
   sync(getPomodoroState())
+
+  if (hostOnBus === false && await waitForTrayHost()) {
+    build()
+    render()
+  }
 }
