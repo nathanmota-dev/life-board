@@ -8,7 +8,6 @@ use chrono::{Local, NaiveTime, TimeDelta, TimeZone};
 use life_board_api::db::Db;
 use life_board_api::db::schema::calendar::{CalendarEvent, EventSource, NewCalendarEvent, SyncState, insert_row};
 use life_board_api::dto::calendar::{CreateEventBody, UpdateEventBody};
-use life_board_api::dto::google::SaveGoogleCredentialsBody;
 use life_board_api::services::calendar::CalendarService;
 use life_board_api::services::google::GoogleService;
 use life_board_api::services::google_calendar::GoogleCalendarService;
@@ -16,8 +15,7 @@ use life_board_api::services::google_calendar_client::{GoogleCalendarError, Goog
 use serde_json::json;
 
 use crate::common::google::{
-    CLIENT_ID, CLIENT_SECRET, EMAIL, FakeCalendar, FakeGoogle, SERVER_URL, Sent, TestClock, calendar_service,
-    google_service, state_of,
+    EMAIL, FakeCalendar, FakeGoogle, SERVER_URL, Sent, TestClock, calendar_service, google_service, state_of,
 };
 use crate::common::{TestDb, assert_error, test_db};
 
@@ -42,13 +40,6 @@ async fn setup() -> Ctx {
 
 async fn connected() -> Ctx {
     let ctx = setup().await;
-    ctx.google
-        .save_credentials(SaveGoogleCredentialsBody {
-            client_id: CLIENT_ID.into(),
-            client_secret: CLIENT_SECRET.into(),
-        })
-        .await
-        .unwrap();
     let state = state_of(&ctx.google.start_connect(SERVER_URL).await.unwrap().auth_url);
     assert_eq!(ctx.google.finish_connect("code", Some(&state)).await.unwrap(), EMAIL);
     ctx
@@ -141,13 +132,6 @@ async fn keeps_events_created_before_connecting_local() {
     let ctx = setup().await;
     let created = ctx.calendar.create(new_event(&ctx, "Before")).await.unwrap();
     assert_eq!(created.sync_state, None);
-    ctx.google
-        .save_credentials(SaveGoogleCredentialsBody {
-            client_id: CLIENT_ID.into(),
-            client_secret: CLIENT_SECRET.into(),
-        })
-        .await
-        .unwrap();
     let state = state_of(&ctx.google.start_connect(SERVER_URL).await.unwrap().auth_url);
     ctx.google.finish_connect("code", Some(&state)).await.unwrap();
 

@@ -150,8 +150,13 @@ impl TestClock {
 }
 
 /// A service on `db` with the fake, the test clock and the test key.
+/// The OAuth client the tests build in, standing for `GoogleCredentials::built_in()`.
+pub fn credentials() -> GoogleCredentials {
+    GoogleCredentials { client_id: CLIENT_ID.into(), client_secret: CLIENT_SECRET.into() }
+}
+
 pub fn google_service(db: &life_board_api::db::Db, fake: &Arc<FakeGoogle>, clock: &TestClock) -> GoogleService {
-    GoogleService::with_clock(db.clone(), fake.clone(), crypto(3), clock.now())
+    GoogleService::with_clock(db.clone(), fake.clone(), Some(credentials()), crypto(3), clock.now())
 }
 
 /// The `state` query parameter of an authorization URL.

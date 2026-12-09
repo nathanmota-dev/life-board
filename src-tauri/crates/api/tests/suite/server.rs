@@ -1,6 +1,7 @@
 use life_board_api::db::Db;
 use life_board_api::db::schema::calendar::{EventSource, NewCalendarEvent, insert_row};
 use life_board_api::db::schema::github::{NewGithubSettings, insert_settings};
+use life_board_api::services::google_auth_client::GoogleCredentials;
 use life_board_api::{ServerOptions, start_server};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -71,7 +72,7 @@ async fn drops_only_the_encrypted_secrets_when_the_key_was_replaced_reset(#[case
     database
         .call(|conn| {
             conn.execute(
-                "INSERT INTO google_settings (id, client_id_ciphertext, client_id_iv, client_id_tag, client_secret_ciphertext, client_secret_iv, client_secret_tag, created_at, updated_at) VALUES ('default', 'c', 'i', 't', 'c', 'i', 't', 1, 1)",
+                "INSERT INTO google_settings (id, email, refresh_token_ciphertext, refresh_token_iv, refresh_token_tag, created_at, updated_at) VALUES ('default', 'someone@gmail.com', 'c', 'i', 't', 1, 1)",
                 [],
             )
         })
@@ -102,7 +103,7 @@ async fn drops_only_the_encrypted_secrets_when_the_key_was_replaced_reset(#[case
     let google = get_json(&format!("{}/api/google/status", server.url)).await;
     assert_eq!(saved["title"], "Kept");
     assert_eq!(github["connected"], !reset_secrets);
-    assert_eq!(google["hasCredentials"], !reset_secrets);
+    assert_eq!(google["connected"], !reset_secrets);
     // Without the account the imported events go and the local ones lose their link.
     let events = get_json(&format!("{}/api/calendar/events", server.url)).await;
     let items = events["items"].as_array().unwrap();
@@ -119,15 +120,12 @@ async fn drops_only_the_encrypted_secrets_when_the_key_was_replaced_reset(#[case
 #[tokio::test]
 async fn sends_the_google_redirect_back_to_the_address_it_listens_on() {
     let root = temp_dir("life-board-server-");
-    let server = start_server(ServerOptions::new(root.path().join("data"), key(3))).await.unwrap();
+    let options = ServerOptions {
+        google_credentials: GoogleCredentials::from_parts(Some("1-x.apps.googleusercontent.com"), Some("secret")),
+        ..ServerOptions::new(root.path().join("data"), key(3))
+    };
+    let server = start_server(options).await.unwrap();
     let client = reqwest::Client::new();
-    let saved = client
-        .put(format!("{}/api/google/credentials", server.url))
-        .json(&json!({ "clientId": "1-x.apps.googleusercontent.com", "clientSecret": "secret" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(saved.status(), 200);
     let started: Value = client
         .post(format!("{}/api/google/connect", server.url))
         .header("host", "evil.example")

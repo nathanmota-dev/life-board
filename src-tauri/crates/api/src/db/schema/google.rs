@@ -1,16 +1,14 @@
 use crate::db::columns::{Timestamp, get_timestamp, get_timestamp_opt};
 use crate::services::crypto::SealedSecret;
 
-/// Single row (id = "default"), present once the OAuth client credentials are saved.
-/// The client ID, client secret and refresh token are sealed with AES-256-GCM; the
-/// row has no `Serialize` so none of them can reach a response by accident.
+/// Single row (id = "default"), present once an account has been connected. The
+/// refresh token is sealed with AES-256-GCM; the row has no `Serialize` so it can't
+/// reach a response by accident.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GoogleSettings {
     pub id: String,
     /// The primary calendar's id, set once an account is connected.
     pub email: Option<String>,
-    pub client_id: SealedSecret,
-    pub client_secret: SealedSecret,
     /// `None` before connecting, after disconnecting or once Google refused it.
     pub refresh_token: Option<SealedSecret>,
     pub calendar_id: String,
@@ -18,14 +16,6 @@ pub struct GoogleSettings {
     pub last_sync_error: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-}
-
-fn sealed(row: &rusqlite::Row<'_>, prefix: &str) -> rusqlite::Result<SealedSecret> {
-    Ok(SealedSecret {
-        ciphertext: row.get(format!("{prefix}_ciphertext").as_str())?,
-        iv: row.get(format!("{prefix}_iv").as_str())?,
-        tag: row.get(format!("{prefix}_tag").as_str())?,
-    })
 }
 
 fn sealed_opt(row: &rusqlite::Row<'_>, prefix: &str) -> rusqlite::Result<Option<SealedSecret>> {
@@ -44,8 +34,6 @@ impl GoogleSettings {
         Ok(Self {
             id: row.get("id")?,
             email: row.get("email")?,
-            client_id: sealed(row, "client_id")?,
-            client_secret: sealed(row, "client_secret")?,
             refresh_token: sealed_opt(row, "refresh_token")?,
             calendar_id: row.get("calendar_id")?,
             last_sync_error: row.get("last_sync_error")?,

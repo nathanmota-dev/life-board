@@ -53,11 +53,34 @@ impl GoogleUrls {
     }
 }
 
-/// The OAuth client the user created in Google Cloud.
+/// Life Board's OAuth client (a Google Cloud "Desktop app" client).
 #[derive(Clone, PartialEq, Eq)]
 pub struct GoogleCredentials {
     pub client_id: String,
     pub client_secret: String,
+}
+
+impl GoogleCredentials {
+    /// The client this build ships with: `LIFE_BOARD_GOOGLE_CLIENT_ID` and
+    /// `LIFE_BOARD_GOOGLE_CLIENT_SECRET` at compile time. Under the `e2e` feature the
+    /// `LIFE_BOARD_E2E_GOOGLE_CLIENT_ID` and `_SECRET` variables replace them at run time.
+    /// `None` when either is missing or empty: the build has no Google Calendar.
+    pub fn built_in() -> Option<Self> {
+        #[cfg(feature = "e2e")]
+        if let (Ok(client_id), Ok(client_secret)) =
+            (std::env::var("LIFE_BOARD_E2E_GOOGLE_CLIENT_ID"), std::env::var("LIFE_BOARD_E2E_GOOGLE_CLIENT_SECRET"))
+        {
+            return Self::from_parts(Some(&client_id), Some(&client_secret));
+        }
+        Self::from_parts(option_env!("LIFE_BOARD_GOOGLE_CLIENT_ID"), option_env!("LIFE_BOARD_GOOGLE_CLIENT_SECRET"))
+    }
+
+    /// Both parts, trimmed, or `None` when either is missing or blank.
+    pub fn from_parts(client_id: Option<&str>, client_secret: Option<&str>) -> Option<Self> {
+        let (client_id, client_secret) = (client_id?.trim(), client_secret?.trim());
+        (!client_id.is_empty() && !client_secret.is_empty())
+            .then(|| Self { client_id: client_id.to_owned(), client_secret: client_secret.to_owned() })
+    }
 }
 
 impl std::fmt::Debug for GoogleCredentials {

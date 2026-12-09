@@ -6,9 +6,7 @@ use axum::response::{IntoResponse, Response};
 use life_board_api::plugins::auth::Authenticator;
 use serde_json::json;
 
-use crate::common::google::{
-    CLIENT_ID, CLIENT_SECRET, EMAIL, FakeCalendar, FakeGoogle, REFRESH_TOKEN, SERVER_URL, state_of,
-};
+use crate::common::google::{CLIENT_SECRET, EMAIL, FakeCalendar, FakeGoogle, REFRESH_TOKEN, SERVER_URL, state_of};
 use crate::common::{TestApp, TestResponse, assert_match};
 
 async fn app(fake: &Arc<FakeGoogle>) -> TestApp {
@@ -18,14 +16,6 @@ async fn app(fake: &Arc<FakeGoogle>) -> TestApp {
         options.server_url = Some(SERVER_URL.into());
     })
     .await
-}
-
-async fn with_credentials(fake: &Arc<FakeGoogle>) -> TestApp {
-    let ctx = app(fake).await;
-    let saved =
-        ctx.put("/api/google/credentials", json!({ "clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET })).await;
-    assert_eq!(saved.status(), 200, "{}", saved.text());
-    ctx
 }
 
 /// `POST /google/connect`, returning the flow's `state`.
@@ -51,36 +41,22 @@ async fn reports_the_status_without_any_secret() {
     assert_eq!(empty.status(), 200);
     assert_eq!(
         empty.json(),
-        json!({ "connected": false, "email": null, "hasCredentials": false, "pending": false, "reauthRequired": false, "lastSyncAt": null, "lastSyncError": null, "pendingChanges": 0, "lastConflict": null })
+        json!({ "connected": false, "email": null, "available": true, "pending": false, "reauthRequired": false, "lastSyncAt": null, "lastSyncError": null, "pendingChanges": 0, "lastConflict": null })
     );
-
-    let saved = ctx
-        .put("/api/google/credentials", json!({ "clientId": format!(" {CLIENT_ID} "), "clientSecret": CLIENT_SECRET }))
-        .await;
-    assert_match(&saved.json(), &json!({ "hasCredentials": true, "connected": false }));
-    assert!(!saved.text().contains(CLIENT_SECRET) && !saved.text().contains(CLIENT_ID));
+    assert!(!empty.text().contains(CLIENT_SECRET));
 }
 
 #[tokio::test]
-async fn validates_the_credentials() {
+async fn no_longer_takes_credentials_from_the_user() {
     let ctx = app(&FakeGoogle::new()).await;
-    for body in [
-        json!({}),
-        json!({ "clientId": "1234.example.com", "clientSecret": CLIENT_SECRET }),
-        json!({ "clientId": ".apps.googleusercontent.com", "clientSecret": CLIENT_SECRET }),
-        json!({ "clientId": CLIENT_ID, "clientSecret": "   " }),
-    ] {
-        let response = ctx.put("/api/google/credentials", body.clone()).await;
-        assert_eq!(response.status(), 400, "{body}");
-        assert_eq!(response.json()["error"], "validation_error");
-        assert!(!response.text().contains(CLIENT_SECRET));
-    }
+    let saved = ctx.put("/api/google/credentials", json!({ "clientId": "x", "clientSecret": "y" })).await;
+    assert_eq!(saved.status(), 404, "{}", saved.text());
 }
 
 #[tokio::test]
 async fn connects_through_the_callback_and_disconnects() {
     let fake = FakeGoogle::new();
-    let ctx = with_credentials(&fake).await;
+    let ctx = app(&fake).await;
     let state = start(&ctx).await;
     assert_eq!(ctx.get("/api/google/status").await.json()["pending"], true);
 
@@ -98,10 +74,8 @@ async fn connects_through_the_callback_and_disconnects() {
     assert_eq!(fake.count("revoke("), 1);
     assert_match(
         &ctx.get("/api/google/status").await.json(),
-        &json!({ "connected": false, "hasCredentials": true, "email": null }),
+        &json!({ "connected": false, "available": true, "email": null }),
     );
-    assert_error_code(&ctx.delete("/api/google/credentials").await, 200, None);
-    assert_eq!(ctx.get("/api/google/status").await.json()["hasCredentials"], false);
 }
 
 #[track_caller]
@@ -116,7 +90,7 @@ fn assert_error_code(response: &TestResponse, status: u16, code: Option<&str>) {
 #[tokio::test]
 async fn answers_error_pages_for_denied_forged_and_incomplete_callbacks() {
     let fake = FakeGoogle::new();
-    let ctx = with_credentials(&fake).await;
+    let ctx = app(&fake).await;
     let state = start(&ctx).await;
 
     let forged = ctx.get("/api/google/oauth/callback?code=x&state=forged").await;
@@ -140,7 +114,7 @@ async fn answers_error_pages_for_denied_forged_and_incomplete_callbacks() {
 
 #[tokio::test]
 async fn cancels_a_pending_connection() {
-    let ctx = with_credentials(&FakeGoogle::new()).await;
+    let ctx = app(&FakeGoogle::new()).await;
     let state = start(&ctx).await;
 
     assert_error_code(&ctx.delete("/api/google/connect").await, 200, None);
@@ -149,16 +123,20 @@ async fn cancels_a_pending_connection() {
 }
 
 #[tokio::test]
-async fn needs_credentials_and_the_server_address_to_connect() {
+async fn needs_a_built_in_client_and_the_server_address_to_connect() {
     let fake = FakeGoogle::new();
-    let ctx = app(&fake).await;
-    assert_error_code(&ctx.post_empty("/api/google/connect").await, 400, Some("missing_credentials"));
+    let client = fake.clone();
+    let without_client = TestApp::with(|options| {
+        options.google_client = Some(client);
+        options.google_credentials = None;
+        options.server_url = Some(SERVER_URL.into());
+    })
+    .await;
+    assert_eq!(without_client.get("/api/google/status").await.json()["available"], false);
+    assert_error_code(&without_client.post_empty("/api/google/connect").await, 400, Some("missing_credentials"));
 
     let client = fake.clone();
     let without_address = TestApp::with(|options| options.google_client = Some(client)).await;
-    without_address
-        .put("/api/google/credentials", json!({ "clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET }))
-        .await;
     assert_error_code(&without_address.post_empty("/api/google/connect").await, 500, Some("internal_error"));
 }
 
@@ -166,7 +144,7 @@ async fn needs_credentials_and_the_server_address_to_connect() {
 async fn shows_exchange_failures_on_the_page() {
     let fake = FakeGoogle::new();
     fake.on_exchange(|_| Err(life_board_api::services::google_auth_client::GoogleAuthError::Network("down".into())));
-    let ctx = with_credentials(&fake).await;
+    let ctx = app(&fake).await;
     let state = start(&ctx).await;
 
     assert_page(&ctx.get(&format!("/api/google/oauth/callback?code=x&state={state}")).await, 502, "google_unavailable");
@@ -215,8 +193,6 @@ async fn syncs_through_the_route_and_needs_a_connected_account() {
     .await;
     assert_error_code(&ctx.post_empty("/api/google/sync").await, 409, Some("not_connected"));
 
-    ctx.put("/api/google/credentials", json!({ "clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET })).await;
-    assert_error_code(&ctx.post_empty("/api/google/sync").await, 409, Some("not_connected"));
     let state = start(&ctx).await;
     assert_page(&ctx.get(&format!("/api/google/oauth/callback?code=c&state={state}")).await, 200, "Conectado.");
     // The callback starts the first import in the background.

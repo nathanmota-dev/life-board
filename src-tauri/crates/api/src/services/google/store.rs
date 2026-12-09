@@ -18,44 +18,25 @@ pub async fn find(db: &Db) -> ApiResult<Option<GoogleSettings>> {
         .await?)
 }
 
-/// Creates the row, or replaces the client of an existing one.
-pub async fn save_credentials(
-    db: &Db,
-    client_id: SealedSecret,
-    client_secret: SealedSecret,
-    now: Timestamp,
-) -> ApiResult<()> {
+/// Creates the row for a newly connected account, or replaces the account and
+/// refresh token of an existing one.
+pub async fn save_account(db: &Db, email: String, refresh_token: SealedSecret, now: Timestamp) -> ApiResult<()> {
     db.call(move |conn| {
         conn.execute(
-            "INSERT INTO google_settings (id, client_id_ciphertext, client_id_iv, client_id_tag, client_secret_ciphertext, client_secret_iv, client_secret_tag, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8) ON CONFLICT(id) DO UPDATE SET client_id_ciphertext = excluded.client_id_ciphertext, client_id_iv = excluded.client_id_iv, client_id_tag = excluded.client_id_tag, client_secret_ciphertext = excluded.client_secret_ciphertext, client_secret_iv = excluded.client_secret_iv, client_secret_tag = excluded.client_secret_tag, updated_at = excluded.updated_at",
-            params![
-                SETTINGS_ID,
-                client_id.ciphertext,
-                client_id.iv,
-                client_id.tag,
-                client_secret.ciphertext,
-                client_secret.iv,
-                client_secret.tag,
-                to_millis(now)
-            ],
+            "INSERT INTO google_settings (id, email, refresh_token_ciphertext, refresh_token_iv, refresh_token_tag, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6) ON CONFLICT(id) DO UPDATE SET email = excluded.email, refresh_token_ciphertext = excluded.refresh_token_ciphertext, refresh_token_iv = excluded.refresh_token_iv, refresh_token_tag = excluded.refresh_token_tag, updated_at = excluded.updated_at",
+            params![SETTINGS_ID, email, refresh_token.ciphertext, refresh_token.iv, refresh_token.tag, to_millis(now)],
         )
     })
     .await?;
     Ok(())
 }
 
-/// Stores the account and its sealed refresh token, or only replaces the token
-/// (`email: None`) when Google hands out a new one on refresh.
-pub async fn save_refresh_token(
-    db: &Db,
-    email: Option<String>,
-    refresh_token: SealedSecret,
-    now: Timestamp,
-) -> ApiResult<()> {
+/// Replaces the refresh token when Google hands out a new one on refresh.
+pub async fn save_refresh_token(db: &Db, refresh_token: SealedSecret, now: Timestamp) -> ApiResult<()> {
     db.call(move |conn| {
         conn.execute(
-            "UPDATE google_settings SET email = COALESCE(?1, email), refresh_token_ciphertext = ?2, refresh_token_iv = ?3, refresh_token_tag = ?4, updated_at = ?5 WHERE id = ?6",
-            params![email, refresh_token.ciphertext, refresh_token.iv, refresh_token.tag, to_millis(now), SETTINGS_ID],
+            "UPDATE google_settings SET refresh_token_ciphertext = ?1, refresh_token_iv = ?2, refresh_token_tag = ?3, updated_at = ?4 WHERE id = ?5",
+            params![refresh_token.ciphertext, refresh_token.iv, refresh_token.tag, to_millis(now), SETTINGS_ID],
         )
     })
     .await?;
@@ -71,11 +52,6 @@ pub async fn clear_refresh_token(db: &Db, forget_account: bool, now: Timestamp) 
         "UPDATE google_settings SET refresh_token_ciphertext = NULL, refresh_token_iv = NULL, refresh_token_tag = NULL, updated_at = ?1 WHERE id = ?2"
     };
     db.call(move |conn| conn.execute(sql, params![to_millis(now), SETTINGS_ID])).await?;
-    Ok(())
-}
-
-pub async fn delete(db: &Db) -> ApiResult<()> {
-    db.call(|conn| conn.execute("DELETE FROM google_settings", [])).await?;
     Ok(())
 }
 

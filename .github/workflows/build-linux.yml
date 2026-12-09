@@ -11,6 +11,13 @@ on:
         type: boolean
         required: false
         default: false
+    secrets:
+      LIFE_BOARD_GOOGLE_CLIENT_ID:
+        description: Built-in Google OAuth client ID; without it the build has no Google Calendar
+        required: false
+      LIFE_BOARD_GOOGLE_CLIENT_SECRET:
+        description: Built-in Google OAuth client secret
+        required: false
     outputs:
       artifact-name:
         description: Validated platform-scoped Actions artifact
@@ -119,6 +126,10 @@ jobs:
       - run: npm run test:coverage
 
       - name: Package DEB and AppImage
+        env:
+          # Compiled into the API; empty on pull requests, so those builds have no Google Calendar.
+          LIFE_BOARD_GOOGLE_CLIENT_ID: ${{ secrets.LIFE_BOARD_GOOGLE_CLIENT_ID }}
+          LIFE_BOARD_GOOGLE_CLIENT_SECRET: ${{ secrets.LIFE_BOARD_GOOGLE_CLIENT_SECRET }}
         run: npm run package:linux
 
       - name: Write build provenance

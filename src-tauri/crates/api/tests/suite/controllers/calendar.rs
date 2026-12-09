@@ -99,7 +99,7 @@ async fn edits_and_deletes_events_imported_from_google() {
 async fn answers_without_waiting_for_google_and_sends_in_the_background() {
     use std::time::Duration;
 
-    use crate::common::google::{CLIENT_ID, CLIENT_SECRET, FakeCalendar, FakeGoogle, SERVER_URL, Sent, state_of};
+    use crate::common::google::{FakeCalendar, FakeGoogle, SERVER_URL, Sent, state_of};
 
     let (auth, calendar) = (FakeGoogle::new(), FakeCalendar::new());
     let (client, api) = (auth.clone(), calendar.clone());
@@ -109,7 +109,6 @@ async fn answers_without_waiting_for_google_and_sends_in_the_background() {
         options.server_url = Some(SERVER_URL.into());
     })
     .await;
-    ctx.put("/api/google/credentials", json!({ "clientId": CLIENT_ID, "clientSecret": CLIENT_SECRET })).await;
     let started = ctx.post_empty("/api/google/connect").await;
     let state = state_of(started.json()["authUrl"].as_str().unwrap());
     assert_eq!(ctx.get(&format!("/api/google/oauth/callback?code=c&state={state}")).await.status(), 200);

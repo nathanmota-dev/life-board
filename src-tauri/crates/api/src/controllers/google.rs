@@ -5,10 +5,8 @@ use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 use super::RouteTable;
-use crate::dto::google::SaveGoogleCredentialsBody;
 use crate::dto::{OK_RESPONSE, OkResponse};
 use crate::error::{ApiError, ApiResult};
-use crate::extract::ValidatedJson;
 use crate::services::google::{GoogleConnectStart, GoogleStatus, OAuthCallback};
 use crate::services::google_calendar::SyncResult;
 use crate::state::AppState;
@@ -16,8 +14,6 @@ use crate::state::AppState;
 pub fn routes(table: RouteTable) -> RouteTable {
     table
         .get("/google/status", status)
-        .put("/google/credentials", save_credentials)
-        .delete("/google/credentials", clear_credentials)
         .post("/google/connect", start_connect)
         .delete("/google/connect", cancel_connect)
         .delete("/google/disconnect", disconnect)
@@ -35,18 +31,6 @@ async fn sync(State(state): State<AppState>) -> ApiResult<Json<SyncResult>> {
 
 async fn status(State(state): State<AppState>) -> ApiResult<Json<GoogleStatus>> {
     Ok(Json(state.google.status().await?))
-}
-
-async fn save_credentials(
-    State(state): State<AppState>,
-    ValidatedJson(body): ValidatedJson<SaveGoogleCredentialsBody>,
-) -> ApiResult<Json<GoogleStatus>> {
-    Ok(Json(state.google.save_credentials(body).await?))
-}
-
-async fn clear_credentials(State(state): State<AppState>) -> ApiResult<Json<OkResponse>> {
-    state.google.clear_credentials().await?;
-    Ok(Json(OK_RESPONSE))
 }
 
 async fn start_connect(State(state): State<AppState>) -> ApiResult<Json<GoogleConnectStart>> {

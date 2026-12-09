@@ -62,6 +62,9 @@ jobs:
     uses: ./.github/workflows/build-linux.yml
     with:
       release: ${{ needs.validate.outputs.release == 'true' }}
+    secrets:
+      LIFE_BOARD_GOOGLE_CLIENT_ID: ${{ secrets.LIFE_BOARD_GOOGLE_CLIENT_ID }}
+      LIFE_BOARD_GOOGLE_CLIENT_SECRET: ${{ secrets.LIFE_BOARD_GOOGLE_CLIENT_SECRET }}
 
   # Verify only artifacts from the Linux build of this run.
   verify:
