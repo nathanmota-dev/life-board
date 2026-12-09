@@ -8,7 +8,7 @@ import type { UpdateInfo } from "electron-updater"
 import { ElectronHttpExecutor } from "electron-updater/out/electronHttpExecutor"
 import { valid, prerelease } from "semver"
 import type { UpdateState } from "../../web/src/types/updates"
-import { UpdateFailure } from "./update-state"
+import { releaseUrl, UpdateFailure } from "./update-state"
 
 /** Filter before the native provider can fall back to an incompatible payload. */
 export function selectUpdate(info: UpdateInfo, format: NonNullable<UpdateState["format"]>, arch: string): WindowsUpdateInfo {
@@ -48,4 +48,15 @@ export async function verifyArtifact(path: string, sha512: string) {
   const hash = createHash("sha512")
   for await (const chunk of createReadStream(path)) hash.update(chunk)
   if (hash.digest("base64") !== sha512) throw new UpdateFailure("integrity")
+}
+
+/** The release fields the update UI shows, from the feed entry that will be installed. */
+export function describeRelease(info: UpdateInfo) {
+  const notes = info.releaseNotes
+  return {
+    version: info.version,
+    releaseDate: typeof info.releaseDate === "string" && Number.isFinite(Date.parse(info.releaseDate)) ? info.releaseDate : null,
+    notes: (typeof notes === "string" ? notes : Array.isArray(notes) ? notes.map((entry) => entry.note).join("\n\n") : "").slice(0, 20_000) || null,
+    url: releaseUrl(info.version),
+  }
 }

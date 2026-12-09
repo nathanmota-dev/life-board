@@ -4,7 +4,8 @@ export type GoogleStatus = {
   /** A refresh token is stored. */
   connected: boolean
   email: string | null
-  hasCredentials: boolean
+  /** This build ships Life Board's OAuth client, so an account can be connected. */
+  available: boolean
   /** A login started in the browser is waiting for Google's answer. */
   pending: boolean
   /** Google refused the stored authorization; connecting again fixes it. */
@@ -19,8 +20,6 @@ export type GoogleStatus = {
 
 /** An event whose local change was dropped because Google had a newer version. */
 export type GoogleConflict = { title: string; at: string }
-
-export type GoogleCredentialsInput = { clientId: string; clientSecret: string }
 
 /** What one sync changed. */
 export type GoogleSyncResult = { imported: number; updated: number; removed: number }

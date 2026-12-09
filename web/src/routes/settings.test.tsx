@@ -34,12 +34,12 @@ describe("SettingsPage", () => {
 
   it("connects Google Calendar from its own tab", async () => {
     mockApi({
-      "GET /google/status": () => ({ connected: false, email: null, hasCredentials: false, pending: false, reauthRequired: false, lastSyncAt: null, lastSyncError: null }),
+      "GET /google/status": () => ({ connected: false, email: null, available: true, pending: false, reauthRequired: false, lastSyncAt: null, lastSyncError: null }),
     })
     renderWithProviders(<SettingsPage />)
     fireEvent.mouseDown(await screen.findByRole("tab", { name: "Google Calendar" }))
     expect(await screen.findByRole("heading", { name: "Google Calendar" })).toBeInTheDocument()
-    expect(await screen.findByLabelText("Client ID")).toBeInTheDocument()
+    expect(await screen.findByRole("button", { name: "Connect Google Calendar" })).toBeInTheDocument()
   })
 
   it("shows the uploads folder in the Files tab", async () => {

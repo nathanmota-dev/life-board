@@ -9,18 +9,17 @@ const clientSecret = "synthetic-google-secret-for-e2e-only"
 const refreshToken = "synthetic-google-refresh-token-for-e2e-only"
 const email = "synthetic.user@gmail.com"
 
-test("google calendar: save credentials, connect through the browser, restart and disconnect", async ({ workspace, page }) => {
+test("google calendar: connect through the browser with the built-in client, restart and disconnect", async ({ workspace, page }) => {
   await workspace.go("Configurações")
   await page.getByRole("tab", { name: "Google Agenda", exact: true }).click()
-  await page.getByLabel("ID do cliente", { exact: true }).fill(clientId)
-  await page.getByLabel("Chave secreta do cliente", { exact: true }).fill(clientSecret)
-  await page.getByRole("button", { name: "Salvar credenciais", exact: true }).click()
+  await expect(page.getByRole("textbox")).toHaveCount(0)
   await page.getByRole("button", { name: "Conectar Google Agenda", exact: true }).click()
   await expect(page.getByText("Termine o login no navegador. Esta tela se atualiza sozinha.", { exact: true })).toBeVisible()
 
   // Play the browser: read the consent URL the app opened and answer like Google would.
   const authUrl = new URL(await workspace.app.evaluate(() => globalThis.e2e.external.at(-1) ?? ""))
   expect(`${authUrl.origin}${authUrl.pathname}`).toBe("https://accounts.google.com/o/oauth2/v2/auth")
+  expect(authUrl.searchParams.get("client_id")).toBe(clientId)
   expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256")
   expect(authUrl.searchParams.get("access_type")).toBe("offline")
   const apiUrl = await page.evaluate(() => window.desktop!.getApiBaseUrl())
@@ -48,7 +47,6 @@ test("google calendar: save credentials, connect through the browser, restart an
 })
 
 test("google calendar: a denied consent and a cancelled login go back to Connect", async ({ workspace, page }) => {
-  await workspace.api.put("google/credentials", { data: { clientId, clientSecret } })
   await workspace.go("Configurações")
   await page.getByRole("tab", { name: "Google Agenda", exact: true }).click()
   await page.getByRole("button", { name: "Conectar Google Agenda", exact: true }).click()
@@ -71,7 +69,6 @@ test("google calendar: a denied consent and a cancelled login go back to Connect
 type StoredEvent = { id: string; title: string; startAt: string; endAt: string; allDay: boolean; source: "local" | "google"; externalUrl: string | null; recurringEventId: string | null }
 
 async function connectAccount(workspace: Workspace, page: Page) {
-  await workspace.api.put("google/credentials", { data: { clientId, clientSecret } })
   await workspace.go("Configurações")
   await page.getByRole("tab", { name: "Google Agenda", exact: true }).click()
   await page.getByRole("button", { name: "Conectar Google Agenda", exact: true }).click()

@@ -13,14 +13,6 @@ export function useGoogleStatus() {
   })
 }
 
-export function useSaveGoogleCredentials() {
-  return useInvalidatingMutation(googleService.saveCredentials, [queryKeys.google])
-}
-
-export function useClearGoogleCredentials() {
-  return useInvalidatingMutation(googleService.clearCredentials, [queryKeys.google])
-}
-
 /** Starts the login and opens Google's consent page in the default browser. */
 export function useConnectGoogle() {
   return useInvalidatingMutation(async () => {

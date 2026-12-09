@@ -2,67 +2,85 @@
 
 [← Guia da documentação](guide.md)
 
-O Life Board se conecta ao Google Agenda com OAuth 2.0. O Google não tem um token
-pessoal como o do GitHub, então cada pessoa cria o próprio cliente OAuth no Google
-Cloud e cola o ID e a chave secreta dele em **Configurações > Google Agenda**. Nada
-disso vai para o repositório ou para o binário.
+O Life Board se conecta ao Google Agenda com OAuth 2.0, usando o cliente OAuth do
+próprio Life Board (um cliente do tipo **App para computador** no Google Cloud). O
+usuário não cria nem cola credenciais: em **Configurações > Google Agenda**, basta
+clicar em **Conectar Google Agenda**.
 
 Depois de conectada, os eventos da agenda principal aparecem no Calendário do Life
 Board e se mantêm atualizados (veja [Importação dos eventos](#importação-dos-eventos)).
 Eles podem ser editados no Life Board, e as mudanças voltam para o Google (veja
 [Envio dos eventos](#envio-dos-eventos)).
 
-## Criar as credenciais no Google Cloud
+## Cliente OAuth embutido
 
-Faça uma vez, com a conta do Google que você vai conectar.
+O ID e a chave secreta do cliente entram no binário da API na compilação, pelas
+variáveis `LIFE_BOARD_GOOGLE_CLIENT_ID` e `LIFE_BOARD_GOOGLE_CLIENT_SECRET`
+(`GoogleCredentials::built_in()`, com `option_env!`). Eles não ficam no repositório.
+Para um cliente do tipo App para computador, o Google não trata a chave secreta como
+confidencial, mas ela continua fora do código para não ser copiada por outros
+projetos.
 
-1. Abra o [console do Google Cloud](https://console.cloud.google.com/) e crie um
-   projeto (por exemplo, `Life Board`) no seletor de projetos do topo.
-2. Em **APIs e serviços > Biblioteca**, procure **Google Calendar API** e clique em
-   **Ativar**.
-3. Em **APIs e serviços > Tela de consentimento OAuth** (ou **Google Auth
-   Platform**):
-   - escolha o tipo de usuário **Externo**;
-   - preencha o nome do app e os e-mails de contato;
-   - em **Acesso a dados** (escopos), adicione
-     `https://www.googleapis.com/auth/calendar.events`;
-   - em **Público-alvo**, clique em **Publicar app** para mudar o status para
-     **Em produção**. Para uso pessoal não é preciso pedir a verificação do Google:
-     no login, o Google avisa que o app não foi verificado, e você continua em
-     **Avançado > Acessar Life Board (não seguro)**.
-4. Em **APIs e serviços > Credenciais**, clique em **Criar credenciais > ID do
-   cliente OAuth**, escolha o tipo **App para computador** e dê um nome.
-5. Copie o **ID do cliente** (termina com `.apps.googleusercontent.com`) e a
-   **chave secreta do cliente**.
+- **Build local**: exporte as duas variáveis antes de `npm run dev`, `npm run build`
+  ou `npm run package:linux`. O Cargo recompila a API quando elas mudam.
 
-> Deixe a tela de consentimento **Em produção**. No status **Em teste**, o Google
-> expira o refresh token depois de 7 dias, e o Life Board pede para reconectar.
+  ```bash
+  export LIFE_BOARD_GOOGLE_CLIENT_ID="<id>.apps.googleusercontent.com"
+  export LIFE_BOARD_GOOGLE_CLIENT_SECRET="<chave secreta>"
+  npm run dev
+  ```
+
+- **Release**: o workflow **Build Linux** lê os secrets de repositório
+  `LIFE_BOARD_GOOGLE_CLIENT_ID` e `LIFE_BOARD_GOOGLE_CLIENT_SECRET` no passo de
+  empacotamento. Pull requests não recebem os secrets, então os pacotes de PR saem
+  sem o Google Agenda.
+- **Sem as variáveis**, o build funciona normalmente, mas `GET /api/google/status`
+  responde `available: false`, as Configurações mostram que o Google Agenda não está
+  disponível nesta versão, e `POST /api/google/connect` responde
+  `400 missing_credentials`.
+- **E2E**: com a feature `e2e`, `LIFE_BOARD_E2E_GOOGLE_CLIENT_ID` e
+  `LIFE_BOARD_E2E_GOOGLE_CLIENT_SECRET` substituem o cliente em tempo de execução;
+  `e2e/support/main.cjs` passa o cliente sintético que o Google falso aceita.
+
+### Configuração no Google Cloud
+
+Feita uma vez, no projeto do Life Board:
+
+1. Em **APIs e serviços > Biblioteca**, ative a **Google Calendar API**. Sem ela, o
+   login termina com `google_unavailable`, porque a leitura da agenda principal falha.
+2. Em **Google Auth Platform**:
+   - **Branding**: nome, logo, página inicial, política de privacidade e termos em
+     `lifeboard.nathanmota.dev`, com o domínio `nathanmota.dev` autorizado;
+   - **Público-alvo**: tipo **Externo**, status **Em produção**. No status **Em
+     teste**, o Google expira o refresh token depois de 7 dias;
+   - **Acesso a dados**: adicione `https://www.googleapis.com/auth/calendar.events`
+     (escopo sensível);
+   - **Clientes**: um cliente **App para computador**, cujo ID e chave secreta vão
+     para as variáveis acima.
+3. Em **Central de verificação**, envie o app para a verificação do escopo sensível.
+   Até a aprovação, o login mostra "O Google não verificou este app", e o usuário
+   continua em **Avançado > Acessar Life Board (não seguro)**. Apps não verificados
+   com escopo sensível ficam limitados a 100 usuários.
 
 ## Conectar a conta
 
 1. No Life Board, abra **Configurações > Google Agenda**.
-2. Cole o **ID do cliente** e a **chave secreta do cliente** e clique em **Salvar
-   credenciais**. Os dois ficam cifrados neste computador, e a chave secreta não
-   volta a ser exibida.
-3. Clique em **Conectar Google Agenda**. O login abre no seu navegador padrão, onde
+2. Clique em **Conectar Google Agenda**. O login abre no seu navegador padrão, onde
    você normalmente já está conectado ao Google: escolha a conta e aprove o acesso.
-4. O navegador mostra "Conectado. Você pode voltar ao Life Board." e as
+3. O navegador mostra "Conectado. Você pode voltar ao Life Board." e as
    Configurações passam a mostrar a conta, sem nenhum clique no app.
 
 Se você negar o acesso, o navegador mostra uma página de erro e o app volta a
 oferecer **Conectar Google Agenda**. O login espera até 10 minutos; depois disso,
 ou se você clicar em **Cancelar**, uma resposta atrasada do Google é recusada.
 
-## Reconectar, desconectar e trocar as credenciais
+## Reconectar e desconectar
 
 - **Reconectar** aparece quando o Google deixa de aceitar a autorização salva (por
-  exemplo, depois de remover o acesso na sua conta do Google ou de 7 dias com a tela
-  de consentimento em teste).
+  exemplo, depois de remover o acesso na sua conta do Google).
 - **Desconectar** revoga o acesso no Google, apaga o refresh token e o e-mail e
-  **remove os eventos importados**; os eventos criados no Life Board continuam. O ID
-  e a chave secreta continuam salvos, então reconectar é um clique.
-- **Trocar credenciais** apaga o ID e a chave secreta, para colar os de outro
-  cliente.
+  **remove os eventos importados**; os eventos criados no Life Board continuam.
+  Reconectar é um clique.
 
 ## Como funciona
 
@@ -76,11 +94,15 @@ ou se você clicar em **Cancelar**, uma resposta atrasada do Google é recusada.
   `http://127.0.0.1:<porta>/api/google/oauth/callback`. O Google aceita qualquer
   porta de loopback para clientes de computador, então a porta aleatória da API
   funciona.
-- O ID e a chave secreta do cliente e o refresh token ficam cifrados com AES-256-GCM
-  na tabela `google_settings`, como o token do GitHub (veja
+- O refresh token fica cifrado com AES-256-GCM na tabela `google_settings`, como o
+  token do GitHub (veja
   [Backend](backend.md)). O access token fica só na memória e é renovado 60 segundos
   antes de expirar.
 - Só a agenda **principal** da conta é usada.
+- A migration `0012_google_builtin_client` remove de `google_settings` as colunas do
+  cliente que o usuário colava antes. Uma conta já conectada continua conectada; se o
+  cliente antigo for outro, a renovação do token falha e a sincronização mostra o
+  erro; desconecte e conecte de novo.
 
 ## Cliente da API do Google Agenda
 

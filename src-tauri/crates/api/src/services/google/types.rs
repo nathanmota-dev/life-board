@@ -23,7 +23,8 @@ pub struct GoogleStatus {
     /// A refresh token is stored.
     pub connected: bool,
     pub email: Option<String>,
-    pub has_credentials: bool,
+    /// This build ships an OAuth client, so an account can be connected.
+    pub available: bool,
     /// A connection started in the browser is waiting for Google's answer.
     pub pending: bool,
     /// Google refused the stored refresh token; connecting again fixes it.

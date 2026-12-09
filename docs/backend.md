@@ -26,8 +26,9 @@ os arquivos para a nova, salva a escolha e só então apaga os antigos. Se algum
 cópia falhar, nada muda. Apagar um board ou um arquivo remove as linhas do banco
 e os arquivos do disco de vez.
 
-O token do GitHub e, do Google Agenda, o ID e a chave secreta do cliente OAuth
-e o refresh token são salvos cifrados com AES-256-GCM. A chave fica em
+O token do GitHub e o refresh token do Google Agenda são salvos cifrados com
+AES-256-GCM. O cliente OAuth do Google vem embutido no build (veja
+[Google Agenda](google-agenda.md#cliente-oauth-embutido)). A chave fica em
 `secret.key.enc`, protegida pelo chaveiro do sistema via `safeStorage` do
 Electron (libsecret/KWallet no Linux, Keychain no macOS, DPAPI no Windows). O
 processo principal abre a chave e a envia ao backend por uma linha no stdin, nunca

@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
 use crate::build_app;
 use crate::db::Db;
 use crate::services::crypto::CryptoService;
+use crate::services::google_auth_client::GoogleCredentials;
 use crate::services::google_calendar::{FIRST_SYNC_DELAY, SYNC_INTERVAL, SyncScheduler};
 use crate::state::{AppOptions, AppState};
 
@@ -25,11 +26,20 @@ pub struct ServerOptions {
     pub host: String,
     /// 0 picks a free port.
     pub port: u16,
+    /// See [`AppOptions::google_credentials`].
+    pub google_credentials: Option<GoogleCredentials>,
 }
 
 impl ServerOptions {
     pub fn new(data_dir: impl Into<PathBuf>, secret_key: Vec<u8>) -> Self {
-        Self { data_dir: data_dir.into(), secret_key, reset_secrets: false, host: "127.0.0.1".to_owned(), port: 0 }
+        Self {
+            data_dir: data_dir.into(),
+            secret_key,
+            reset_secrets: false,
+            host: "127.0.0.1".to_owned(),
+            port: 0,
+            google_credentials: GoogleCredentials::built_in(),
+        }
     }
 }
 
@@ -82,10 +92,10 @@ impl RunningServer {
 /// Opens the DB, migrates, drops `github_settings` and `google_settings` when `reset_secrets`, builds
 /// the app (`filesSettings.load()`, `fileBoards.purgeDeleted()`) and listens.
 pub async fn start_server(options: ServerOptions) -> Result<RunningServer, StartError> {
-    let ServerOptions { data_dir, secret_key, reset_secrets, host, port } = options;
+    let ServerOptions { data_dir, secret_key, reset_secrets, host, port, google_credentials } = options;
     tokio::fs::create_dir_all(&data_dir).await?;
     let db = Db::open(&data_dir.join(DATABASE_FILE)).await?;
-    // The GitHub token and the Google client and refresh token are the only encrypted
+    // The GitHub token and the Google refresh token are the only encrypted
     // secrets; their rows hold nothing else worth keeping.
     if reset_secrets {
         db.call(|conn| {
@@ -105,6 +115,7 @@ pub async fn start_server(options: ServerOptions) -> Result<RunningServer, Start
     let url = format!("http://{host}:{}", addr.port());
     let mut app_options = AppOptions::new(db.clone(), &data_dir, crypto);
     app_options.server_url = Some(url.clone());
+    app_options.google_credentials = google_credentials;
     let state = AppState::new(app_options).await?;
     // The periodic sync can be turned off for the Playwright suite; sending a change never is.
     let scheduler = Some(if scheduler_enabled() {

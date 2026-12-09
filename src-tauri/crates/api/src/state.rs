@@ -13,7 +13,7 @@ use crate::services::github::{GithubService, SyncLogger, TracingLogger};
 use crate::services::github_client::{GithubApi, GithubClient};
 use crate::services::goals::GoalsService;
 use crate::services::google::GoogleService;
-use crate::services::google_auth_client::{GoogleAuthApi, GoogleAuthClient};
+use crate::services::google_auth_client::{GoogleAuthApi, GoogleAuthClient, GoogleCredentials};
 use crate::services::google_calendar::GoogleCalendarService;
 use crate::services::google_calendar_client::{GoogleCalendarApi, GoogleCalendarClient};
 use crate::services::habits::HabitsService;
@@ -35,6 +35,9 @@ pub struct AppOptions {
     pub github_client: Option<Arc<dyn GithubApi>>,
     /// Default: `GoogleAuthClient::new()`.
     pub google_client: Option<Arc<dyn GoogleAuthApi>>,
+    /// The OAuth client. Default: `GoogleCredentials::built_in()`; `None` leaves
+    /// Google Calendar unavailable.
+    pub google_credentials: Option<GoogleCredentials>,
     /// Default: `GoogleCalendarClient::new()`.
     pub google_calendar_client: Option<Arc<dyn GoogleCalendarApi>>,
     /// The address `start_server` listens on (`RunningServer.url`). Google sends the
@@ -57,6 +60,7 @@ impl AppOptions {
             crypto,
             github_client: None,
             google_client: None,
+            google_credentials: GoogleCredentials::built_in(),
             google_calendar_client: None,
             server_url: None,
             authenticator: None,
@@ -105,6 +109,7 @@ impl AppState {
             crypto,
             github_client,
             google_client,
+            google_credentials,
             google_calendar_client,
             server_url,
             authenticator,
@@ -123,6 +128,7 @@ impl AppState {
         let google = GoogleService::new(
             db.clone(),
             google_client.unwrap_or_else(|| Arc::new(GoogleAuthClient::new())),
+            google_credentials,
             crypto.clone(),
         );
         let google_calendar = GoogleCalendarService::new(

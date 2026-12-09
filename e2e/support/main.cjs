@@ -43,7 +43,10 @@ let githubUrl
 let googleUrl
 childProcess.spawn = (file, args, options) => {
   if (!basename(file).startsWith("life-board-api")) return spawn(file, args, options)
-  return spawn(join(root, "target/e2e/debug/life-board-api"), args, { ...options, env: { ...options.env, LIFE_BOARD_E2E_GITHUB_URL: githubUrl, LIFE_BOARD_E2E_GOOGLE_URL: googleUrl } })
+  const { CLIENT_ID, CLIENT_SECRET } = require("./google-server.cjs")
+  // The sidecar's built-in OAuth client: the same synthetic one the fake Google accepts.
+  const google = { LIFE_BOARD_E2E_GOOGLE_URL: googleUrl, LIFE_BOARD_E2E_GOOGLE_CLIENT_ID: CLIENT_ID, LIFE_BOARD_E2E_GOOGLE_CLIENT_SECRET: CLIENT_SECRET }
+  return spawn(join(root, "target/e2e/debug/life-board-api"), args, { ...options, env: { ...options.env, LIFE_BOARD_E2E_GITHUB_URL: githubUrl, ...google } })
 }
 if (scenario.updates) {
   // Only the test bootstrap emulates distribution detection. All resources and

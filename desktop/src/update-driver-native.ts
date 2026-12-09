@@ -6,8 +6,8 @@ import type { UpdateDriver } from "./app-updates"
 import type { UpdateLifecycle } from "./update-driver"
 import { MacUpdateAdapter } from "./update-driver-macos"
 import { WindowsUpdateAdapter } from "./update-driver-windows"
-import { selectUpdate, verifyArtifact } from "./update-artifacts"
-import { isNewStable, releaseUrl, UpdateFailure } from "./update-state"
+import { describeRelease, selectUpdate, verifyArtifact } from "./update-artifacts"
+import { isNewStable, UpdateFailure } from "./update-state"
 
 /** Own only these listeners; MacUpdater's signature/staging listeners stay intact. */
 function nativeEvent(source: EventEmitter, event: string, errors: EventEmitter, signal: AbortSignal, start: () => void, beforeCleanup = false) {
@@ -81,13 +81,7 @@ export function createNativeUpdateDriver(format: "nsis" | "mac", installedVersio
       // Preserve the library's OS compatibility and staged rollout decisions.
       if (!isNewStable(candidate.version, installedVersion) || !result.isUpdateAvailable) return null
       selected = candidate
-      const notes = selected.releaseNotes
-      return {
-        version: selected.version,
-        releaseDate: typeof selected.releaseDate === "string" && Number.isFinite(Date.parse(selected.releaseDate)) ? selected.releaseDate : null,
-        notes: (typeof notes === "string" ? notes : Array.isArray(notes) ? notes.map((entry) => entry.note).join("\n\n") : "").slice(0, 20_000) || null,
-        url: releaseUrl(selected.version),
-      }
+      return describeRelease(selected)
     },
     async download(version, progress) {
       downloaded = false

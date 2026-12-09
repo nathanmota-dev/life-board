@@ -3,14 +3,13 @@ use std::sync::Arc;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::TimeDelta;
-use life_board_api::dto::google::SaveGoogleCredentialsBody;
 use life_board_api::services::google::{GoogleService, GoogleTokenError};
-use life_board_api::services::google_auth_client::{CALENDAR_SCOPE, GoogleAuthError};
+use life_board_api::services::google_auth_client::{CALENDAR_SCOPE, GoogleAuthError, GoogleCredentials};
 use sha2::{Digest, Sha256};
 
 use crate::common::google::{
-    CLIENT_ID, CLIENT_SECRET, EMAIL, FakeGoogle, REDIRECT_URI, REFRESH_TOKEN, SERVER_URL, TestClock, google_service,
-    query_param, state_of, tokens,
+    CLIENT_ID, CLIENT_SECRET, EMAIL, FakeGoogle, REDIRECT_URI, REFRESH_TOKEN, SERVER_URL, TestClock, credentials,
+    google_service, query_param, state_of, tokens,
 };
 use crate::common::{TestDb, assert_error, test_db};
 
@@ -29,26 +28,27 @@ async fn setup() -> Ctx {
     Ctx { db, fake, clock, service }
 }
 
-fn credentials() -> SaveGoogleCredentialsBody {
-    SaveGoogleCredentialsBody { client_id: CLIENT_ID.into(), client_secret: CLIENT_SECRET.into() }
-}
-
 impl Ctx {
-    async fn with_credentials(self) -> Self {
-        self.service.save_credentials(credentials()).await.unwrap();
-        self
-    }
-
     /// Starts a flow and returns its `state`.
     async fn start(&self) -> String {
         state_of(&self.service.start_connect(SERVER_URL).await.unwrap().auth_url)
     }
 
     async fn connected(self) -> Self {
-        let ctx = self.with_credentials().await;
-        let state = ctx.start().await;
-        assert_eq!(ctx.service.finish_connect("code-1", Some(&state)).await.unwrap(), EMAIL);
-        ctx
+        let state = self.start().await;
+        assert_eq!(self.service.finish_connect("code-1", Some(&state)).await.unwrap(), EMAIL);
+        self
+    }
+
+    /// The same profile, opened by a build without an OAuth client.
+    fn without_client(&self) -> GoogleService {
+        GoogleService::with_clock(
+            self.db.db.clone(),
+            self.fake.clone(),
+            None,
+            crate::common::crypto(3),
+            self.clock.now(),
+        )
     }
 
     fn database_file(&self) -> Vec<u8> {
@@ -61,29 +61,44 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 }
 
 #[tokio::test]
-async fn reports_nothing_before_the_credentials_are_saved() {
+async fn reports_an_available_client_and_no_account_before_connecting() {
     let ctx = setup().await;
     let status = ctx.service.status().await.unwrap();
 
-    assert!(!status.connected && !status.has_credentials && !status.pending && !status.reauth_required);
+    assert!(status.available && !status.connected && !status.pending && !status.reauth_required);
     assert_eq!(status.email, None);
-    assert_error(ctx.service.start_connect(SERVER_URL).await, 400, "missing_credentials");
 }
 
 #[tokio::test]
-async fn seals_the_client_credentials() {
-    let ctx = setup().await.with_credentials().await;
-    let status = ctx.service.status().await.unwrap();
+async fn is_unavailable_in_a_build_without_a_client() {
+    let ctx = setup().await.connected().await;
+    let service = ctx.without_client();
+    let status = service.status().await.unwrap();
 
-    assert!(status.has_credentials && !status.connected);
-    let file = ctx.database_file();
-    assert!(!contains(&file, CLIENT_SECRET));
-    assert!(!contains(&file, CLIENT_ID));
+    assert!(!status.available && status.connected);
+    assert_error(service.start_connect(SERVER_URL).await, 400, "missing_credentials");
+    assert!(matches!(service.access_token().await.unwrap_err(), GoogleTokenError::Google(_)));
+    service.disconnect().await.unwrap();
+    assert_eq!(ctx.fake.count("revoke("), 0);
+    assert!(!service.status().await.unwrap().connected);
+}
+
+#[test]
+fn takes_the_client_only_when_both_parts_are_set() {
+    let both = GoogleCredentials::from_parts(Some(" 1-x.apps.googleusercontent.com "), Some(" secret "));
+    assert_eq!(
+        both,
+        Some(GoogleCredentials { client_id: "1-x.apps.googleusercontent.com".into(), client_secret: "secret".into() })
+    );
+    assert_eq!(GoogleCredentials::from_parts(None, Some("secret")), None);
+    assert_eq!(GoogleCredentials::from_parts(Some("1-x.apps.googleusercontent.com"), None), None);
+    assert_eq!(GoogleCredentials::from_parts(Some("  "), Some("secret")), None);
+    assert_eq!(GoogleCredentials::from_parts(Some("1-x.apps.googleusercontent.com"), Some("")), None);
 }
 
 #[tokio::test]
 async fn builds_the_authorization_url_with_pkce_offline_access_and_the_loopback_redirect() {
-    let ctx = setup().await.with_credentials().await;
+    let ctx = setup().await;
     let auth_url = ctx.service.start_connect(&format!("{SERVER_URL}/")).await.unwrap().auth_url;
 
     assert!(auth_url.starts_with("https://accounts.google.com/o/oauth2/v2/auth?"), "{auth_url}");
@@ -121,7 +136,7 @@ async fn stores_a_sealed_refresh_token_and_the_email_after_a_valid_callback() {
 
 #[tokio::test]
 async fn rejects_callbacks_without_a_matching_live_flow() {
-    let ctx = setup().await.with_credentials().await;
+    let ctx = setup().await;
     assert_error(ctx.service.finish_connect("code", Some("state")).await, 400, "no_pending_flow");
 
     let state = ctx.start().await;
@@ -139,7 +154,7 @@ async fn rejects_callbacks_without_a_matching_live_flow() {
 
 #[tokio::test]
 async fn forgets_an_expired_flow_and_replaces_a_started_one() {
-    let ctx = setup().await.with_credentials().await;
+    let ctx = setup().await;
     let first = ctx.start().await;
     let second = ctx.start().await;
     assert_ne!(first, second);
@@ -154,7 +169,7 @@ async fn forgets_an_expired_flow_and_replaces_a_started_one() {
 
 #[tokio::test]
 async fn ends_the_flow_on_cancel_or_a_matching_denial() {
-    let ctx = setup().await.with_credentials().await;
+    let ctx = setup().await;
     ctx.start().await;
     ctx.service.cancel_connect().await;
     assert!(!ctx.service.status().await.unwrap().pending);
@@ -168,7 +183,7 @@ async fn ends_the_flow_on_cancel_or_a_matching_denial() {
 
 #[tokio::test]
 async fn maps_failed_exchanges_and_lookups() {
-    let ctx = setup().await.with_credentials().await;
+    let ctx = setup().await;
     type Case = (fn(&FakeGoogle), u16, &'static str);
     let cases: [Case; 4] = [
         (|fake| fake.on_exchange(|_| Err(GoogleAuthError::InvalidGrant)), 400, "invalid_grant"),
@@ -253,7 +268,7 @@ async fn requires_reauthorization_after_invalid_grant() {
 
     assert_eq!(restarted.access_token().await.unwrap_err(), GoogleTokenError::ReauthRequired);
     let status = restarted.status().await.unwrap();
-    assert!(status.reauth_required && !status.connected && status.has_credentials);
+    assert!(status.reauth_required && !status.connected && status.available);
     assert_eq!(status.email.as_deref(), Some(EMAIL));
     assert_eq!(restarted.access_token().await.unwrap_err(), GoogleTokenError::ReauthRequired);
     assert_eq!(ctx.fake.count("refresh("), 1);
@@ -267,8 +282,7 @@ async fn requires_reauthorization_after_invalid_grant() {
 async fn reports_why_there_is_no_access_token() {
     let ctx = setup().await;
     assert_eq!(ctx.service.access_token().await.unwrap_err(), GoogleTokenError::NotConnected);
-    let ctx = ctx.with_credentials().await;
-    assert_eq!(ctx.service.access_token().await.unwrap_err(), GoogleTokenError::NotConnected);
+    assert_eq!(ctx.service.calendar_id().await.unwrap_err(), GoogleTokenError::NotConnected);
 
     let ctx = ctx.connected().await;
     let restarted = google_service(&ctx.db.db, &ctx.fake, &ctx.clock);
@@ -280,13 +294,13 @@ async fn reports_why_there_is_no_access_token() {
 }
 
 #[tokio::test]
-async fn disconnect_revokes_the_token_and_keeps_the_credentials() {
+async fn disconnect_revokes_the_token_and_forgets_the_account() {
     let ctx = setup().await.connected().await;
     ctx.service.disconnect().await.unwrap();
 
     assert!(ctx.fake.calls().contains(&format!("revoke({CLIENT_ID}:{CLIENT_SECRET}, {REFRESH_TOKEN})")));
     let status = ctx.service.status().await.unwrap();
-    assert!(status.has_credentials && !status.connected && !status.reauth_required);
+    assert!(status.available && !status.connected && !status.reauth_required);
     assert_eq!(status.email, None);
     assert_eq!(ctx.service.access_token().await.unwrap_err(), GoogleTokenError::NotConnected);
 
@@ -304,27 +318,29 @@ async fn disconnects_even_when_the_revoke_fails() {
 }
 
 #[tokio::test]
-async fn clearing_or_replacing_the_credentials_disconnects_first() {
+async fn reconnecting_replaces_the_account() {
     let ctx = setup().await.connected().await;
-    ctx.service.save_credentials(credentials()).await.unwrap();
-    assert_eq!(ctx.fake.count("revoke("), 1);
-    assert!(!ctx.service.status().await.unwrap().connected);
+    ctx.fake.on_primary(|_| Ok("other@gmail.com".to_owned()));
+    let state = ctx.start().await;
+    ctx.service.finish_connect("code-2", Some(&state)).await.unwrap();
 
-    let ctx = ctx.connected().await;
-    ctx.service.clear_credentials().await.unwrap();
-    assert_eq!(ctx.fake.count("revoke("), 2);
-    assert!(!ctx.service.status().await.unwrap().has_credentials);
-    ctx.service.clear_credentials().await.unwrap();
+    let status = ctx.service.status().await.unwrap();
+    assert!(status.connected);
+    assert_eq!(status.email.as_deref(), Some("other@gmail.com"));
 }
 
 #[tokio::test]
 async fn refuses_a_profile_sealed_with_another_key() {
     let ctx = setup().await.connected().await;
-    let other_key =
-        GoogleService::with_clock(ctx.db.db.clone(), ctx.fake.clone(), crate::common::crypto(9), ctx.clock.now());
+    let other_key = GoogleService::with_clock(
+        ctx.db.db.clone(),
+        ctx.fake.clone(),
+        Some(credentials()),
+        crate::common::crypto(9),
+        ctx.clock.now(),
+    );
 
     assert!(matches!(other_key.access_token().await.unwrap_err(), GoogleTokenError::Google(_)));
-    assert!(other_key.start_connect(SERVER_URL).await.is_err());
     other_key.disconnect().await.unwrap();
     assert_eq!(ctx.fake.count("revoke("), 0);
 }
@@ -342,5 +358,6 @@ fn maps_token_errors_to_api_errors_and_redacts_the_credentials() {
         assert_eq!((api.status().as_u16(), api.code()), (status, code));
     }
     let printed = format!("{:?}", credentials());
+    assert!(printed.contains("<redacted>"), "{printed}");
     assert!(!printed.contains(CLIENT_SECRET) && !printed.contains(CLIENT_ID), "{printed}");
 }

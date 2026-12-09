@@ -45,8 +45,6 @@ fn registers_the_routes_added_after_the_node_api() {
     let added = [
         ("PUT", "/api/file-items/:param/file"),
         ("GET", "/api/google/status"),
-        ("PUT", "/api/google/credentials"),
-        ("DELETE", "/api/google/credentials"),
         ("POST", "/api/google/connect"),
         ("DELETE", "/api/google/connect"),
         ("GET", "/api/google/oauth/callback"),

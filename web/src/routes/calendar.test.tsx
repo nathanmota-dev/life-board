@@ -38,7 +38,7 @@ function imported(id: string, title: string, start: Date, end: Date): CalendarEv
 }
 
 const connected: GoogleStatus = {
-  connected: true, email: "me@gmail.com", hasCredentials: true, pending: false, reauthRequired: false, lastSyncAt: null, lastSyncError: null,
+  connected: true, email: "me@gmail.com", available: true, pending: false, reauthRequired: false, lastSyncAt: null, lastSyncError: null,
   pendingChanges: 0, lastConflict: null,
 }
 

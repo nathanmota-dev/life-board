@@ -8,8 +8,8 @@ import { AppImageUpdater, DebUpdater } from "electron-updater"
 import type { UpdateInfo } from "electron-updater"
 import type { UpdateDriver } from "./app-updates"
 import type { UpdateState } from "../../web/src/types/updates"
-import { isNewStable, releaseUrl, UpdateFailure } from "./update-state"
-import { selectUpdate, UpdateHttpExecutor, verifyArtifact } from "./update-artifacts"
+import { isNewStable, UpdateFailure } from "./update-state"
+import { describeRelease, selectUpdate, UpdateHttpExecutor, verifyArtifact } from "./update-artifacts"
 import { createNativeUpdateDriver } from "./update-driver-native"
 export { selectUpdate, verifyArtifact } from "./update-artifacts"
 
@@ -75,13 +75,7 @@ export function createUpdateDriver(format: NonNullable<UpdateState["format"]>, i
       if (!result) throw new UpdateFailure("metadata")
       selected = result.updateInfo
       if (!isNewStable(selected.version, installedVersion)) return null
-      const notes = selected.releaseNotes
-      return {
-        version: selected.version,
-        releaseDate: typeof selected.releaseDate === "string" && Number.isFinite(Date.parse(selected.releaseDate)) ? selected.releaseDate : null,
-        notes: (typeof notes === "string" ? notes : Array.isArray(notes) ? notes.map((entry) => entry.note).join("\n\n") : "").slice(0, 20_000) || null,
-        url: releaseUrl(selected.version),
-      }
+      return describeRelease(selected)
     },
     async download(version, progress) {
       downloaded = null

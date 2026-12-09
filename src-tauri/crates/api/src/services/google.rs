@@ -1,7 +1,8 @@
 //! The Google account connection: OAuth 2.0 authorization code with PKCE, the
 //! login in the user's default browser and the redirect back to this sidecar on
-//! loopback. The client credentials and the refresh token are sealed at rest; the
-//! pending flow and the access token live only in memory.
+//! loopback. The OAuth client is built in (see [`GoogleCredentials::built_in`]); the
+//! refresh token is sealed at rest; the pending flow and the access token live only
+//! in memory.
 
 mod store;
 mod types;
@@ -16,8 +17,6 @@ use crate::clock;
 use crate::db::Db;
 use crate::db::columns::Timestamp;
 use crate::db::schema::calendar::forget_google;
-use crate::db::schema::google::GoogleSettings;
-use crate::dto::google::SaveGoogleCredentialsBody;
 use crate::error::{ApiError, ApiResult};
 use crate::services::crypto::{CryptoService, SealedSecret};
 use crate::services::google_auth_client::{
@@ -44,6 +43,8 @@ struct CachedToken {
 pub struct GoogleService {
     db: Db,
     client: Arc<dyn GoogleAuthApi>,
+    /// `None` when the build has no OAuth client: Google Calendar is unavailable.
+    credentials: Option<GoogleCredentials>,
     crypto: CryptoService,
     now: Now,
     pending: Arc<Mutex<Option<PendingFlow>>>,
@@ -54,14 +55,26 @@ pub struct GoogleService {
 }
 
 impl GoogleService {
-    pub fn new(db: Db, client: Arc<dyn GoogleAuthApi>, crypto: CryptoService) -> Self {
-        Self::with_clock(db, client, crypto, Arc::new(clock::now))
+    pub fn new(
+        db: Db,
+        client: Arc<dyn GoogleAuthApi>,
+        credentials: Option<GoogleCredentials>,
+        crypto: CryptoService,
+    ) -> Self {
+        Self::with_clock(db, client, credentials, crypto, Arc::new(clock::now))
     }
 
-    pub fn with_clock(db: Db, client: Arc<dyn GoogleAuthApi>, crypto: CryptoService, now: Now) -> Self {
+    pub fn with_clock(
+        db: Db,
+        client: Arc<dyn GoogleAuthApi>,
+        credentials: Option<GoogleCredentials>,
+        crypto: CryptoService,
+        now: Now,
+    ) -> Self {
         Self {
             db,
             client,
+            credentials,
             crypto,
             now,
             pending: Arc::new(Mutex::new(None)),
@@ -77,12 +90,13 @@ impl GoogleService {
     pub async fn status(&self) -> ApiResult<GoogleStatus> {
         let pending = self.pending_flow_alive().await;
         let (pending_changes, last_conflict) = (store::pending_changes(&self.db).await?, self.last_conflict());
+        let available = self.credentials.is_some();
         Ok(match store::find(&self.db).await? {
             Some(settings) => GoogleStatus {
                 connected: settings.refresh_token.is_some(),
                 reauth_required: settings.refresh_token.is_none() && settings.email.is_some(),
                 email: settings.email,
-                has_credentials: true,
+                available,
                 pending,
                 last_sync_at: settings.last_sync_at,
                 last_sync_error: settings.last_sync_error,
@@ -92,7 +106,7 @@ impl GoogleService {
             None => GoogleStatus {
                 connected: false,
                 email: None,
-                has_credentials: false,
+                available,
                 pending,
                 reauth_required: false,
                 last_sync_at: None,
@@ -122,26 +136,10 @@ impl GoogleService {
         pending.is_some()
     }
 
-    /// Seals the client of the user's Google Cloud project. A connected account
-    /// belongs to the previous client, so it is disconnected first.
-    pub async fn save_credentials(&self, input: SaveGoogleCredentialsBody) -> ApiResult<GoogleStatus> {
-        self.disconnect().await?;
-        let client_id = self.crypto.seal(&input.client_id).map_err(ApiError::internal)?;
-        let client_secret = self.crypto.seal(&input.client_secret).map_err(ApiError::internal)?;
-        store::save_credentials(&self.db, client_id, client_secret, self.now()).await?;
-        self.status().await
-    }
-
-    /// Disconnects, then forgets the client credentials too.
-    pub async fn clear_credentials(&self) -> ApiResult<()> {
-        self.disconnect().await?;
-        store::delete(&self.db).await
-    }
-
     /// Starts a flow (replacing any pending one) and returns the consent page URL.
     /// `redirect_base` is the address this server listens on.
     pub async fn start_connect(&self, redirect_base: &str) -> ApiResult<GoogleConnectStart> {
-        let client_id = self.open(&self.require_settings().await?.client_id)?;
+        let client_id = self.require_credentials()?.client_id.clone();
         let (state, code_verifier) = new_flow_secrets();
         let redirect_uri = format!("{}{CALLBACK_PATH}", redirect_base.trim_end_matches('/'));
         let auth_url = authorization_url(self.client.accounts_url(), &client_id, &redirect_uri, &state, &code_verifier)
@@ -180,11 +178,11 @@ impl GoogleService {
     /// and seals the refresh token. Returns the email.
     pub async fn finish_connect(&self, code: &str, state: Option<&str>) -> ApiResult<String> {
         let flow = self.take_flow(state).await?;
-        let credentials = self.credentials(&self.require_settings().await?)?;
+        let credentials = self.require_credentials()?;
         let tokens = self
             .client
             .exchange_code(
-                &credentials,
+                credentials,
                 CodeGrant { code, code_verifier: &flow.code_verifier, redirect_uri: &flow.redirect_uri },
             )
             .await
@@ -195,7 +193,7 @@ impl GoogleService {
             .ok_or_else(|| unavailable("Google returned no refresh token. Connect again."))?;
         let email = self.client.primary_calendar_id(&tokens.access_token).await.map_err(connect_error)?;
         let sealed = self.crypto.seal(&refresh_token).map_err(ApiError::internal)?;
-        store::save_refresh_token(&self.db, Some(email.clone()), sealed, self.now()).await?;
+        store::save_account(&self.db, email.clone(), sealed, self.now()).await?;
         *self.access.lock().await = Some(self.cached(&tokens));
         Ok(email)
     }
@@ -217,9 +215,9 @@ impl GoogleService {
     async fn revoke_and_forget(&self) -> ApiResult<()> {
         let Some(settings) = store::find(&self.db).await? else { return Ok(()) };
         if let Some(sealed) = &settings.refresh_token {
-            let revoked = match (self.credentials(&settings), self.open(sealed)) {
+            let revoked = match (self.require_credentials(), self.open(sealed)) {
                 (Ok(credentials), Ok(token)) => {
-                    self.client.revoke(&credentials, &token).await.map_err(|e| e.to_string())
+                    self.client.revoke(credentials, &token).await.map_err(|e| e.to_string())
                 }
                 (Err(error), _) | (_, Err(error)) => Err(error.to_string()),
             };
@@ -247,13 +245,13 @@ impl GoogleService {
                 GoogleTokenError::NotConnected
             });
         };
-        let credentials = self.credentials(&settings).map_err(google_failure)?;
+        let credentials = self.require_credentials().map_err(google_failure)?;
         let refresh_token = self.open(sealed).map_err(google_failure)?;
-        match self.client.refresh(&credentials, &refresh_token).await {
+        match self.client.refresh(credentials, &refresh_token).await {
             Ok(tokens) => {
                 if let Some(rotated) = tokens.refresh_token.as_deref().filter(|token| *token != refresh_token) {
                     let sealed = self.crypto.seal(rotated).map_err(google_failure)?;
-                    store::save_refresh_token(&self.db, None, sealed, self.now()).await.map_err(google_failure)?;
+                    store::save_refresh_token(&self.db, sealed, self.now()).await.map_err(google_failure)?;
                 }
                 let cached = self.cached(&tokens);
                 let token = cached.token.clone();
@@ -314,17 +312,10 @@ impl GoogleService {
         self.crypto.open(sealed).map_err(ApiError::internal)
     }
 
-    fn credentials(&self, settings: &GoogleSettings) -> ApiResult<GoogleCredentials> {
-        Ok(GoogleCredentials {
-            client_id: self.open(&settings.client_id)?,
-            client_secret: self.open(&settings.client_secret)?,
+    fn require_credentials(&self) -> ApiResult<&GoogleCredentials> {
+        self.credentials.as_ref().ok_or_else(|| {
+            ApiError::bad_request("missing_credentials", "This build of Life Board has no Google OAuth client.")
         })
-    }
-
-    async fn require_settings(&self) -> ApiResult<GoogleSettings> {
-        store::find(&self.db)
-            .await?
-            .ok_or_else(|| ApiError::bad_request("missing_credentials", "Save the Google client ID and secret first."))
     }
 }
 

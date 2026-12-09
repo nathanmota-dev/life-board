@@ -100,6 +100,8 @@ impl TestApp {
         let mut options = AppOptions::new(database.db.clone(), database.path(), crypto(7));
         // Never the real Google: a test that syncs plugs in its own listing.
         options.google_calendar_client = Some(google::FakeCalendar::new());
+        // The same client whatever the build was compiled with; a test can drop it.
+        options.google_credentials = Some(google::credentials());
         configure(&mut options);
         let state = AppState::new(options).await.expect("app state");
         let app = build_app(state.clone());
