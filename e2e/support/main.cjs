@@ -42,6 +42,12 @@ const spawn = childProcess.spawn
 let githubUrl
 let googleUrl
 childProcess.spawn = (file, args, options) => {
+  // The AppImage restart is launched by a detached shell; record it instead of running it.
+  if (scenario.updates && args?.[2] === "life-board-relaunch") {
+    const relaunch = { execPath: args[4], args: args.slice(5) }
+    state.relaunch.push(relaunch); record({ kind: "relaunch", options: relaunch })
+    return { unref() {} }
+  }
   if (!basename(file).startsWith("life-board-api")) return spawn(file, args, options)
   const { CLIENT_ID, CLIENT_SECRET } = require("./google-server.cjs")
   // The sidecar's built-in OAuth client: the same synthetic one the fake Google accepts.

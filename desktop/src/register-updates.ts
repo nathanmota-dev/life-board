@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { app, BrowserWindow, ipcMain } from "electron"
@@ -28,6 +29,17 @@ export function installedFormat(): UpdateState["format"] {
   catch { return null }
 }
 
+// Electron's relauncher sets no_new_privs, so the setuid fusermount the AppImage runtime
+// needs is refused ("Cannot mount AppImage"). Start it from this process instead: the shell
+// waits for this process to exit (releasing the single-instance lock) and reopens stdin,
+// which the runtime also needs to mount.
+const RELAUNCH_SCRIPT = 'pid=$1; shift; while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done; exec "$@" </dev/null'
+
+function relaunchAppImage(executable: string, args: string[]) {
+  spawn("/bin/sh", ["-c", RELAUNCH_SCRIPT, "life-board-relaunch", String(process.pid), executable, ...args],
+    { detached: true, stdio: "ignore" }).unref()
+}
+
 export function registerUpdates() {
   const format = installedFormat()
   const driver = format ? createUpdateDriver(format, app.getVersion(), {
@@ -39,11 +51,8 @@ export function registerUpdates() {
     cancel() { cancelUpdateQuit(); cancelPomodoroUpdate() },
     restart(executable) {
       const args = process.argv.slice(1).filter((arg) => arg !== "--hidden")
-      // Electron's relauncher starts the program with stdin closed, and the AppImage
-      // runtime then fails to mount ("Cannot mount AppImage"). Reopen it first.
-      app.relaunch(executable
-        ? { execPath: "/bin/sh", args: ["-c", 'exec "$0" "$@" </dev/null', executable, ...args] }
-        : { args })
+      if (executable) relaunchAppImage(executable, args)
+      else app.relaunch({ args })
       app.quit()
     },
   }) : null

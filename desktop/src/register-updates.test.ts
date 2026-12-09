@@ -3,13 +3,14 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-const mocks = vi.hoisted(() => ({ handle: vi.fn(), removeHandler: vi.fn(), createUpdateDriver: vi.fn(), preserve: vi.fn(), cancel: vi.fn(), notify: vi.fn() }))
+const mocks = vi.hoisted(() => ({ spawn: vi.fn(() => ({ unref: vi.fn() })), handle: vi.fn(), removeHandler: vi.fn(), createUpdateDriver: vi.fn(), preserve: vi.fn(), cancel: vi.fn(), notify: vi.fn() }))
 const app = Object.assign(new EventEmitter(), { isPackaged: true, getVersion: () => "1.0.0", getPath: () => directory, relaunch: vi.fn(), quit: vi.fn() })
 const sender = { mainFrame: {} }
 const event = { sender, senderFrame: sender.mainFrame }
 const window = { isDestroyed: () => false, webContents: { send: vi.fn() } }
 vi.mock("electron", () => ({ app, ipcMain: { handle: mocks.handle, removeHandler: mocks.removeHandler },
   BrowserWindow: { getAllWindows: () => [window], fromWebContents: (value: unknown) => value === sender ? window : null } }))
+vi.mock("node:child_process", () => ({ spawn: mocks.spawn }))
 vi.mock("./update-driver", () => ({ createUpdateDriver: mocks.createUpdateDriver }))
 vi.mock("./pomodoro", () => ({ preservePomodoroForUpdate: mocks.preserve, cancelPomodoroUpdate: mocks.cancel }))
 vi.mock("./locale", () => ({ t: (key: string) => key }))
@@ -109,10 +110,22 @@ describe("updater main wiring", () => {
     lifecycle.prepare()
     lifecycle.restart("/stable/life-board.AppImage")
     expect(mocks.preserve).toHaveBeenCalledOnce()
-    // The AppImage runtime cannot mount with stdin closed, so the shell reopens it.
-    expect(app.relaunch).toHaveBeenCalledExactlyOnceWith({ execPath: "/bin/sh",
-      args: ["-c", 'exec "$0" "$@" </dev/null', "/stable/life-board.AppImage", ...process.argv.slice(1).filter((arg) => arg !== "--hidden")] })
+    // Electron's relauncher sets no_new_privs, which blocks the setuid fusermount the AppImage needs.
+    expect(app.relaunch).not.toHaveBeenCalled()
+    expect(mocks.spawn).toHaveBeenCalledExactlyOnceWith("/bin/sh", ["-c",
+      'pid=$1; shift; while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done; exec "$@" </dev/null', "life-board-relaunch", String(process.pid),
+      "/stable/life-board.AppImage", ...process.argv.slice(1).filter((arg) => arg !== "--hidden")], { detached: true, stdio: "ignore" })
+    expect(mocks.spawn.mock.results[0].value.unref).toHaveBeenCalledOnce()
     expect(app.quit).toHaveBeenCalledOnce()
     expect(mocks.preserve.mock.invocationCallOrder[0]).toBeLessThan(app.quit.mock.invocationCallOrder[0])
+  })
+  it("relaunches the deb install through Electron", async () => {
+    const { registerUpdates } = await import("./register-updates")
+    registerUpdates()
+    const lifecycle = mocks.createUpdateDriver.mock.calls[0][2]
+    lifecycle.restart()
+    expect(mocks.spawn).not.toHaveBeenCalled()
+    expect(app.relaunch).toHaveBeenCalledExactlyOnceWith({ args: process.argv.slice(1).filter((arg) => arg !== "--hidden") })
+    expect(app.quit).toHaveBeenCalledOnce()
   })
 })
