@@ -131,12 +131,18 @@ jobs:
 
           base_tree="$RUNNER_TEMP/base-tree"
           git worktree add --detach "$base_tree" "$base_sha"
+          if [[ -f "$base_tree/Cargo.toml" ]]; then
+            (cd "$base_tree" && cargo llvm-cov clean --workspace)
+          fi
           (cd "$base_tree" && npm ci --prefer-offline --no-audit && npm run test:coverage:ci)
 
           # Exit 1 only says the base differs from its own checked-in baseline;
           # its measured metrics are still written. Exit 2 means they are not.
           status=0
           (cd "$base_tree" && QUALITY_GATE_DIFF_BASE="$base_sha" node scripts/quality-gate.js > "$RUNNER_TEMP/base-quality-gate.log" 2>&1) || status=$?
+          if [[ -f "$base_tree/Cargo.toml" ]]; then
+            (cd "$base_tree" && cargo llvm-cov clean --workspace)
+          fi
           if (( status > 1 )) || [[ ! -f "$base_tree/reports/candidate-baseline.json" ]]; then
             cat "$RUNNER_TEMP/base-quality-gate.log"
             echo "::error::Base metrics could not be collected (exit $status)."
