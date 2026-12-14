@@ -1,16 +1,18 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { MacUpdater } from "electron-updater/out/MacUpdater"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { parse } from "yaml"
 
 type AfterPack = {
   BACKEND_TARGETS: Record<string, string>
   checkPackagedResources: (resourcesDir: string, platform: string, arch: string) => string
+  installResident: (appOutDir: string, executableName: string, releaseDir: string) => void
+  default: (context: unknown) => Promise<void>
 }
-const { BACKEND_TARGETS, checkPackagedResources } = createRequire(import.meta.url)("./after-pack.cjs") as AfterPack
+const { BACKEND_TARGETS, checkPackagedResources, default: afterPack, installResident } = createRequire(import.meta.url)("./after-pack.cjs") as AfterPack
 
 // Exposes the pinned updater's own (protected) arch filter.
 class MacFeed extends MacUpdater {
@@ -95,6 +97,51 @@ describe("afterPack API binary check", () => {
 
   it("ships the release binary and no migrations folder", () => {
     expect(config.extraResources).toEqual([{ from: "target/release", to: "bin", filter: ["life-board-api", "life-board-api.exe"] }])
+  })
+})
+
+describe("resident process (MVP)", () => {
+  let root: string
+  let out: string
+  const read = (name: string) => readFileSync(join(out, name), "utf8")
+  const pack = () => afterPack({
+    arch: 1, electronPlatformName: "linux", appOutDir: out,
+    packager: { executableName: "life-board-app", projectDir: root, getResourcesDir: (dir: string) => join(dir, "resources") },
+  })
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "life-board-resident-"))
+    out = join(root, "out")
+    mkdirSync(join(out, "resources", "bin"), { recursive: true })
+    mkdirSync(join(root, "target", "release"), { recursive: true })
+    writeFileSync(join(out, "resources", "bin", "life-board-api"), elf(), { mode: 0o755 })
+    writeFileSync(join(out, "life-board-app"), "electron")
+    writeFileSync(join(root, "target", "release", "life-board-app"), "resident")
+    vi.spyOn(console, "log").mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it.runIf(process.platform === "linux").each([undefined, "", "0"])("stays out of normal packages (LIFE_BOARD_RESIDENT=%s)", async (value) => {
+    vi.stubEnv("LIFE_BOARD_RESIDENT", value)
+    await pack()
+    expect(read("life-board-app")).toBe("electron")
+    expect(existsSync(join(out, "life-board-window"))).toBe(false)
+  })
+
+  it.runIf(process.platform === "linux")("takes the main executable's name when asked to", async () => {
+    vi.stubEnv("LIFE_BOARD_RESIDENT", "1")
+    await pack()
+    expect(read("life-board-app")).toBe("resident")
+    expect(read("life-board-window")).toBe("electron")
+  })
+
+  it("leaves the package untouched without its binary", () => {
+    expect(() => installResident(out, "life-board-app", join(root, "missing"))).toThrow("Missing resident binary")
+    expect(read("life-board-app")).toBe("electron")
   })
 })
 

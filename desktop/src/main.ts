@@ -1,6 +1,6 @@
 import { app, BrowserWindow, ipcMain, shell } from "electron"
 import icon from "../resources/icon.png?asset"
-import { isClosingToTray, registerAppLifecycle, trackMainWindowClose } from "./app-lifecycle"
+import { isClosingToTray, registerAppLifecycle, residentUrl, trackMainWindowClose } from "./app-lifecycle"
 import { startBackend } from "./backend"
 import type { Backend } from "./backend"
 import { applyChromiumSwitches } from "./chromium-switches"
@@ -101,16 +101,20 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle("app:open-external", (_event, url: unknown) => {
       if (isAllowedExternalLink(url)) return shell.openExternal(url)
     })
-    const secretKey = openSecretKey(app.getPath("userData"))
-    if (!secretKey) {
-      app.quit()
-      return
+    if (residentUrl) {
+      apiBaseUrl = Promise.resolve(residentUrl)
+    } else {
+      const secretKey = openSecretKey(app.getPath("userData"))
+      if (!secretKey) {
+        app.quit()
+        return
+      }
+      apiBaseUrl = launchBackend(secretKey)
+      apiBaseUrl.then(
+        () => { if (secretKey.resetSecrets) confirmSecretsReset(app.getPath("userData")) },
+        (error: unknown) => console.error(error),
+      )
     }
-    apiBaseUrl = launchBackend(secretKey)
-    apiBaseUrl.then(
-      () => { if (secretKey.resetSecrets) confirmSecretsReset(app.getPath("userData")) },
-      (error: unknown) => console.error(error),
-    )
 
     registerLocale()
     registerNotifications(icon, showMainWindow)
@@ -118,10 +122,14 @@ if (!app.requestSingleInstanceLock()) {
     registerStartupSettings(app.getPath("userData"))
     registerDirectoryPicker()
     registerAppLifecycle()
-    registerGpuRelease()
     registerUpdates()
-    registerCaptureShortcut(icon)
-    void createTray(icon, showMainWindow)
+    if (residentUrl) {
+      ipcMain.handle("capture:get-shortcut", () => null)
+    } else {
+      registerGpuRelease()
+      registerCaptureShortcut(icon)
+      void createTray(icon, showMainWindow)
+    }
     if (!isHiddenStartup() || openRequested) showMainWindow()
     initialized = true
 

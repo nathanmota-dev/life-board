@@ -9,7 +9,7 @@ vi.mock("./pomodoro", () => ({ isPomodoroActive: mocks.isPomodoroActive }))
 vi.mock("./startup-settings", () => ({ keepInBackground: mocks.keepInBackground }))
 
 beforeEach(() => { vi.resetModules(); vi.clearAllMocks() })
-afterEach(() => { app.removeAllListeners(); vi.unstubAllGlobals() })
+afterEach(() => { app.removeAllListeners(); vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 describe("main window lifecycle", () => {
   it.each([
@@ -46,6 +46,22 @@ describe("main window lifecycle", () => {
     registerAppLifecycle()
     app.emit("window-all-closed")
     expect(mocks.quit).not.toHaveBeenCalled()
+  })
+
+  it("quits with the window when the resident process owns the background work", async () => {
+    vi.stubEnv("LIFE_BOARD_RESIDENT_URL", "http://127.0.0.1:4321")
+    mocks.keepInBackground.mockReturnValue(true)
+    mocks.isPomodoroActive.mockReturnValue(true)
+    const { registerAppLifecycle, trackMainWindowClose } = await import("./app-lifecycle")
+    registerAppLifecycle()
+    const window = Object.assign(new EventEmitter(), { hide: vi.fn() })
+    trackMainWindowClose(window as unknown as BrowserWindow)
+    const event = { preventDefault: vi.fn() }
+    window.emit("close", event)
+    app.emit("window-all-closed")
+    expect(event.preventDefault).not.toHaveBeenCalled()
+    expect(window.hide).not.toHaveBeenCalled()
+    expect(mocks.quit).toHaveBeenCalledOnce()
   })
 
   it("allows tray Quit to close a window even with background mode and an active pomodoro", async () => {

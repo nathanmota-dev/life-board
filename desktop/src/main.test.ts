@@ -88,6 +88,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   app.removeAllListeners()
+  vi.unstubAllEnvs()
 })
 
 function launchAgain(args: string[] = []) {
@@ -344,6 +345,21 @@ describe("single-instance startup", () => {
     await ready()
     await new Promise((resolve) => setTimeout(resolve))
     expect(mocks.confirmSecretsReset).not.toHaveBeenCalled()
+  })
+})
+
+describe("window of the resident process", () => {
+  it("uses its API and leaves the key, backend, tray and shortcut to it", async () => {
+    vi.stubEnv("LIFE_BOARD_RESIDENT_URL", "http://127.0.0.1:4321")
+    await import("./main")
+    await ready()
+    const invoke = (channel: string) => mocks.handle.mock.calls.find(([name]) => name === channel)?.[1]({})
+    await expect(invoke("api:get-base-url")).resolves.toBe("http://127.0.0.1:4321")
+    expect(invoke("capture:get-shortcut")).toBeNull()
+    expect(createWindow).toHaveBeenCalledOnce()
+    for (const owned of [
+      mocks.openSecretKey, mocks.startBackend, mocks.createTray, mocks.registerCaptureShortcut, mocks.registerGpuRelease,
+    ]) expect(owned).not.toHaveBeenCalled()
   })
 })
 
