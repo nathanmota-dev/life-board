@@ -1,10 +1,10 @@
 mod icon;
 mod instance;
+mod notification;
 mod profile;
 mod timer;
 mod tray;
 
-use std::collections::HashMap;
 use std::error::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -19,7 +19,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use self::profile::Args;
-use self::timer::{Phase, Status, Timer};
+use self::timer::{Status, Timer};
 use self::tray::{Action, AppTray, View};
 
 const WINDOW_BINARY: &str = "life-board-window";
@@ -83,7 +83,7 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
             // Compares the wall clock, so a phase that ended during a suspend completes on wake.
             () = tokio::time::sleep(Duration::from_secs(1)), if timer.status == Status::Running => {
                 if let Some(finished) = timer.complete(now_ms()) {
-                    tokio::spawn(notify(finished));
+                    tokio::spawn(notification::phase_done(zbus::Connection::session(), finished));
                 }
             }
             _ = terminate.recv() => break,
@@ -156,19 +156,5 @@ impl Window {
         if tokio::time::timeout(QUIT_TIMEOUT, child.wait()).await.is_err() {
             let _ = child.kill().await;
         }
-    }
-}
-
-async fn notify(finished: Phase) {
-    let title = if finished == Phase::Focus { "Focus session complete" } else { "Break's over" };
-    let sent = async {
-        let connection = zbus::Connection::session().await?;
-        let hints: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
-        let body = ("Life Board (MVP)", 0u32, "life-board-app", title, "", Vec::<&str>::new(), hints, -1i32);
-        let (name, path) = ("org.freedesktop.Notifications", "/org/freedesktop/Notifications");
-        connection.call_method(Some(name), path, Some(name), "Notify", &body).await.map(drop)
-    };
-    if let Err(error) = sent.await {
-        tracing::warn!("notification failed: {error}");
     }
 }

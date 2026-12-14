@@ -150,6 +150,21 @@ mod tests {
     }
 
     #[test]
+    fn names_the_breaks_and_the_tray_item() {
+        let settings = Settings { breaks_enabled: true, long_break_every: 2, ..Settings::default() };
+        let mut timer = Timer::new(settings, 0);
+        let mut labels = Vec::new();
+        for _ in 0..3 {
+            timer.apply(Command::Skip, 0);
+            timer.apply(Command::Toggle, 0);
+            labels.push(View::new(&timer, 0).label);
+        }
+        assert_eq!(labels, ["Short break — 5 min left", "Focus — 25 min left", "Long break — 15 min left"]);
+        let (tray, _requests) = tray(&[], 0);
+        assert_eq!((tray.id().as_str(), tray.title().as_str()), ("life-board-mvp", "Life Board (MVP)"));
+    }
+
+    #[test]
     fn changes_the_view_only_when_the_tray_would_look_different() {
         let mut timer = Timer::new(Settings::default(), 0);
         timer.apply(Command::Toggle, 0);
