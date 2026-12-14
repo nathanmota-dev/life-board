@@ -336,11 +336,23 @@ function parseRustCoverageReport(report, repositoryRoot = REPOSITORY_ROOT) {
         throw new QualityGateInputError("Rust coverage report must list its files.");
     }
 
-    const sourceRoot = path.resolve(repositoryRoot, RUST_API_SOURCE_ROOT);
+    const resolvedRoot = path.resolve(repositoryRoot);
+    const sourceRoot = path.resolve(resolvedRoot, RUST_API_SOURCE_ROOT);
     const summary = {};
 
     for (const file of entry.files) {
-        const absolutePath = path.resolve(repositoryRoot, String(file?.filename ?? ""));
+        const filename = String(file?.filename ?? "");
+        const absolutePath = path.resolve(resolvedRoot, filename);
+        const relativeToRepo = path.relative(resolvedRoot, absolutePath);
+
+        if (!relativeToRepo
+            || relativeToRepo === ".."
+            || relativeToRepo.startsWith(`..${path.sep}`)
+            || path.isAbsolute(relativeToRepo)) {
+            throw new QualityGateInputError(
+                `Rust coverage report contains a file outside the repository: ${filename}`,
+            );
+        }
 
         if (absolutePath.startsWith(`${sourceRoot}${path.sep}`)) {
             summary[absolutePath] = {};
@@ -356,7 +368,7 @@ function parseRustCoverageReport(report, repositoryRoot = REPOSITORY_ROOT) {
                 ? rustCoverageCount(entry.totals.branches, "Rust branches coverage")
                 : { covered: 0, total: 0 },
         },
-        files: parseCoverageFilePaths(summary, "api", repositoryRoot, RUST_API_SOURCE_ROOT),
+        files: parseCoverageFilePaths(summary, "api", resolvedRoot, RUST_API_SOURCE_ROOT),
     };
 }
 

@@ -572,6 +572,18 @@ test("parseRustCoverageReport maps regions to statements and keeps only producti
     assert.deepEqual(parsed.coverage.branches, { covered: 0, total: 0 });
     assert.deepEqual(parsed.files, ["src-tauri/crates/api/src/main.rs"]);
     assert.throws(() => parseRustCoverageReport({ data: [] }, directory), QualityGateInputError);
+    assert.throws(
+        () => parseRustCoverageReport({
+            data: [{
+                totals: { lines: count(8, 10), regions: count(6, 10), functions: count(4, 5), branches: count(0, 0) },
+                files: [
+                    { filename: path.join(directory, "src-tauri/crates/api/src/main.rs") },
+                    { filename: path.join(path.dirname(directory), "other-worktree/src-tauri/crates/api/src/main.rs") },
+                ],
+            }],
+        }, directory),
+        /Rust coverage report contains a file outside the repository/,
+    );
 });
 
 test("Rust coverage scope tolerates only files without functions", (context) => {
