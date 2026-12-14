@@ -33,3 +33,5 @@ repositório, salvo indicação em contrário.
   a próxima versão.
 - [Validação multiplataforma](validacao-multiplataforma.md): evidências por sistema
   e arquitetura, matriz manual, bloqueios e limitações conhecidas.
+- [Plano do processo leve](plano-processo-leve.md): processo residente em Rust para
+  reduzir a memória em segundo plano no Linux, com os [resultados do MVP](processo-leve-resultados.md).

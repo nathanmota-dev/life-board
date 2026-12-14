@@ -1,0 +1,215 @@
+# Plano: processo leve em segundo plano
+
+[← Guia da documentação](guide.md)
+
+Status em 14/12/2026: a fase 0 passou em todos os critérios medidos
+([resultados](processo-leve-resultados.md)). Falta o teste na sessão real. As fases 1 a 6
+não começaram, e nenhum pacote normal inclui o processo residente.
+
+## Objetivo
+
+Reduzir a memória do Life Board enquanto ele está na bandeja, sem reescrever a
+interface. Um processo residente em Rust mantém API, timer, bandeja, notificações e
+atalho global. O Electron só existe enquanto há uma janela aberta.
+
+| Situação | Hoje (medido) | MVP (medido) | Meta |
+| --- | --- | --- | --- |
+| Bandeja, sem janela | ~226 MB (PSS) | 16 MB | até 60 MB |
+| Janela fechada durante o Pomodoro | 308 MB, com o renderer vivo | 18 MB | até 60 MB |
+| Janela aberta | 409 MB | 401 MB | sem mudança relevante |
+
+Dos 226 MB, a API em Rust usa cerca de 13 MB. O resto é o Electron.
+
+Fica fora do escopo: trocar a interface por GPUI, reduzir a memória com a janela
+aberta e criar o processo residente no Windows e no macOS.
+
+## O timer do Pomodoro é afetado?
+
+Não. Iniciar, pausar, pular e reiniciar pela bandeja continuam funcionando com a
+janela fechada. A lógica (`desktop/src/pomodoro-timer.ts`, 170 linhas) é feita de
+funções puras, sem dependência de janela nem do Electron, e passa para Rust.
+
+| Comportamento | Hoje | Depois |
+| --- | --- | --- |
+| Iniciar, pausar, pular e reiniciar pela bandeja | Electron | processo residente, com o mesmo menu |
+| Anel de progresso e minutos restantes | Electron | processo residente |
+| Notificação ao concluir | Electron | processo residente, via D-Bus |
+| Som ao concluir | só toca se existir uma janela, mesmo oculta | toca sempre |
+| Fechar a janela com o timer ativo | oculta a janela e mantém o renderer | encerra o Electron; o timer segue |
+| O Electron trava | o timer se perde | o timer segue |
+| Idioma do menu após iniciar com o sistema | idioma do sistema até abrir uma janela | idioma escolhido em Settings, salvo em disco |
+
+**O ponto que exige cuidado é o som.** Ele é sintetizado no renderer
+(`web/src/lib/chime.ts`). Se nada fosse feito, o som sumiria com a janela fechada.
+Isso já acontece hoje quando o app inicia oculto e o timer começa pela bandeja: a
+notificação aparece, mas não há janela para tocar o som.
+
+Solução: gerar as mesmas duas notas (880 Hz e 1318,5 Hz) em um WAV incluído no pacote,
+tocado pelo processo residente com `pw-play` ou `paplay`. Sem nenhum dos dois, a
+notificação leva a dica `sound-file`; o GNOME 50 daqui anuncia suporte a som. O renderer
+deixa de tocar o som no Linux, para não duplicar.
+
+**Suspensão do computador.** O relógio monotônico para durante a suspensão. O timer
+em Rust compara a hora real a cada segundo enquanto está rodando, então conclui logo
+ao acordar, como hoje.
+
+## Arquitetura
+
+```text
+life-board-app (Rust, residente)
+├── API axum + SQLite + sincronização do Google   (crate atual, no mesmo processo)
+├── timer do Pomodoro, bandeja, notificações, som
+├── atalho global, instância única, verificação de atualização
+└── life-board-window (Electron)   só enquanto há janela
+    └── janelas, captura, seletor de pasta, diálogos, instalação de atualização
+```
+
+- O executável principal passa a ser o processo residente, **com o nome atual**
+  (`life-board-app`). O binário do Electron vira `life-board-window`. Assim, o
+  autostart, o `.desktop` e o reinício feito pela 1.5.x continuam apontando para o
+  lugar certo.
+- O processo residente inicia o Electron como filho. Os dois trocam linhas JSON por
+  stdin e stdout, como Electron e API já fazem hoje, com os papéis invertidos.
+- Os comandos de controle **não** entram na API HTTP. Ela não tem autenticação e
+  aceita a origem `null`, então uma página local poderia controlar o app.
+- A instância única usa um socket Unix com permissão `0600` em `$XDG_RUNTIME_DIR`,
+  um por pasta de dados. Uma segunda execução pede "abrir janela" e termina.
+- O `preload.ts` e o React mantêm o contrato `window.desktop`. O processo principal do
+  Electron só repassa as chamadas.
+- No Windows e no macOS o Electron continua sendo o processo principal, com a bandeja
+  atual. O timer em Rust é compartilhado, para não haver duas implementações.
+
+### Para onde vai cada parte
+
+| Hoje em `desktop/src/` | Destino no Linux |
+| --- | --- |
+| `pomodoro-timer.ts`, `pomodoro.ts` | Rust, em todos os sistemas |
+| `tray.ts`, `tray-icon.ts`, `tray-host.ts` | Rust (StatusNotifierItem) |
+| `notifications.ts` | Rust (`org.freedesktop.Notifications`) |
+| `login-item.ts`, `startup-settings.ts`, `app-lifecycle.ts` | Rust |
+| `secret-key.ts` | Rust; o Electron só migra a chave e mostra diálogos |
+| atalho de `capture-window.ts` | Rust; a janela de captura fica no Electron |
+| verificação diária de `app-updates.ts` | Rust; download e instalação ficam no Electron |
+| `gpu-release.ts` | desnecessário no Linux: o Electron inteiro encerra |
+| `window-state.ts`, `directory-picker.ts`, `external-links.ts` | Electron |
+
+## O que já foi verificado
+
+Nesta máquina (Ubuntu, GNOME 50.1, Wayland), com perfis temporários:
+
+- O Electron empacotado abre com o binário renomeado para `life-board-window`, iniciado
+  por outro executável chamado `life-board-app`.
+- No AppImage, abrir pela bandeja leva 0,6 s na mediana e 1,6 a 1,8 s na primeira vez ou
+  com o cache frio. Hoje leva 0,24 s e 0,5 a 0,8 s.
+- A montagem do AppImage continua de pé depois que o Electron encerra.
+- O host da bandeja e o portal `GlobalShortcuts` (versão 1) estão disponíveis.
+
+## Fases
+
+Cada fase é um PR. Da 3 em diante, o novo modo fica atrás de
+`LIFE_BOARD_RESIDENT=1` até a fase 6. Assim, a `main` continua publicável.
+
+### Fase 0: MVP e decisão (feita)
+
+O crate `src-tauri/crates/resident` tem API, bandeja, timer e notificação. Ele usa um
+perfil separado (`~/.config/life-board-app-mvp`), recusa o perfil real e só entra no pacote
+gerado por `npm run package:linux:resident`.
+
+- [x] Até 60 MB de PSS somando todos os processos, sem janela, após 10 minutos: 17,7 MB.
+- [x] Janela visível em até 1,5 s pela bandeja: mediana de 0,61 s, pior caso de 1,63 s.
+- [x] A montagem do AppImage continua de pé depois que o Electron encerra.
+- [ ] A janela aberta pela bandeja recebe foco no Wayland (sessão real).
+- [ ] O ícone e o agrupamento na dock continuam corretos (sessão real).
+
+O atalho global pelo portal passou para a fase 4.
+
+### Fase 1: timer em Rust (2 a 3 dias)
+
+- Escrever testes que fixam o comportamento do TypeScript atual e portar os mesmos
+  casos para Rust: fases, ciclo, pausa longa, virada do dia, limites e auto start.
+- Mover estado, `pomodoro.json` e `pomodoro-update.json` para o crate da API, com os
+  mesmos formatos.
+- O Electron passa a enviar comandos e receber estados pelo protocolo do sidecar.
+
+Pronto quando a suíte E2E do Pomodoro passar sem mudança de comportamento. Pode ser
+publicada sozinha; ainda não economiza memória.
+
+### Fase 2: chave dos segredos (1 a 2 dias)
+
+Hoje só o Electron decifra `secret.key.enc`, com `safeStorage`. O processo residente
+precisa da chave antes de iniciar a API.
+
+- Guardar a chave em um item próprio no chaveiro do sistema (Secret Service).
+- Se esse item não existir e houver `secret.key.enc`, abrir o Electron oculto uma vez
+  para decifrar e entregar a chave pelo stdin, nunca por argumento, ambiente ou log.
+- **Nunca** criar uma chave nova quando `secret.key.enc` existir. Isso apagaria o token
+  do GitHub e a conta do Google.
+- Manter `secret.key.enc` intacto, para permitir voltar à versão anterior.
+- Com o chaveiro bloqueado ou ilegível, abrir o Electron com o diálogo atual.
+
+### Fase 3: processo residente, bandeja e janelas (4 a 5 dias)
+
+- Novo binário, que usa `start_server` do crate atual como biblioteca.
+- Bandeja com o mesmo menu, anel e textos em português e inglês.
+- Notificações cujo clique abre a rota, inclusive com o Electron fechado.
+- Som de conclusão pelo processo residente.
+- Abrir, focar e encerrar o Electron, repassando o token de ativação do Wayland.
+- Regras atuais de fechamento: continua ativo com "segundo plano" ligado ou com um
+  Pomodoro ativo; caso contrário, encerra tudo.
+- Se o Electron cair, a bandeja continua e permite reabrir. Se o processo residente
+  cair, o Electron avisa e encerra.
+
+### Fase 4: atalho e captura rápida (1 a 2 dias)
+
+- Registrar `Ctrl+Shift+Space` pelo portal no Wayland e diretamente no X11.
+- Abrir o Electron só com a janela de captura e encerrá-lo depois de salvar.
+- Se o atalho não puder ser registrado, o app segue sem ele, como hoje.
+
+A captura fica mais lenta com o app fechado, porque o Electron inicia do zero. Se
+incomodar no uso real, dá para mantê-lo vivo por um ou dois minutos após o uso.
+
+### Fase 5: atualizações (2 a 3 dias)
+
+- O processo residente lê `latest-linux.yml` uma vez por dia e notifica.
+- Download, verificação e instalação continuam no Electron.
+- Após instalar, o Electron pede o reinício. O processo residente salva o timer,
+  encerra o Electron e executa a nova versão.
+- Testar a passagem da 1.5.x para a nova versão em AppImage e DEB.
+
+### Fase 6: empacotamento, testes e ativação (3 a 4 dias)
+
+- `after-pack.cjs` troca os executáveis e valida os dois.
+- Atualizar a suíte E2E. Hoje ela lê bandeja, notificações e atalho de dentro do
+  Electron; no novo modo, usa um canal de teste no binário com a feature `e2e`.
+- Atualizar `smoke-deb.sh`, `release-checks.mts` e a documentação.
+- Ativar por padrão no Linux e remover a variável.
+- Rodar a verificação completa do `AGENTS.md`.
+
+**Total estimado das fases 1 a 6: 13 a 19 dias de trabalho.**
+
+## Riscos
+
+| Risco | Impacto | Como tratar |
+| --- | --- | --- |
+| Perder a chave dos segredos na migração | GitHub e Google desconectados | Fase 2: nunca recriar, manter o arquivo antigo, testar com um perfil da 1.5.1 |
+| Desmontagem do AppImage com o app ativo | o processo residente cai | não ocorreu em mais de 25 ciclos do MVP |
+| Atualização da 1.5.x não reinicia | o app não volta após atualizar | manter o nome do executável; teste dedicado na fase 5 |
+| Janela abre sem foco no Wayland | o GNOME só avisa que a janela está pronta | token de ativação; critério da fase 0 |
+| Portal pede permissão para o atalho | um diálogo a mais no primeiro uso | aceitar; o app funciona sem o atalho |
+| Versões diferentes dos dois processos | falha de comunicação | os dois vão no mesmo pacote e conferem a versão ao conectar |
+| Duas formas de rodar o app (Linux e os demais) | mais manutenção | timer compartilhado; só Linux é distribuído hoje |
+
+## Como voltar atrás
+
+Até a fase 6, basta não definir `LIFE_BOARD_RESIDENT`. Depois dela, reinstalar a versão
+anterior funciona porque o banco, `pomodoro.json` e `secret.key.enc` mantêm local e
+formato.
+
+## Critérios de aceite
+
+- [ ] Memória na bandeja dentro da meta, com e sem Pomodoro ativo.
+- [ ] Todos os itens da tabela do timer conferidos no app instalado.
+- [ ] Som de conclusão com a janela aberta, fechada e após iniciar com o sistema.
+- [ ] Um perfil da 1.5.1 abre com GitHub e Google ainda conectados.
+- [ ] Atualização da 1.5.x concluída em AppImage e DEB, com um timer em andamento.
+- [ ] Verificação completa do `AGENTS.md` aprovada.
