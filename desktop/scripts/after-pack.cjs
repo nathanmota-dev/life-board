@@ -1,7 +1,7 @@
 // electron-builder afterPack hook (desktop/electron-builder.yml). Cargo only builds
 // the API for the machine running it, so a package built for another OS or CPU
 // would ship a backend that can't start. This refuses it.
-const { constants, accessSync, existsSync, readFileSync, statSync } = require("node:fs")
+const { constants, accessSync, copyFileSync, existsSync, readFileSync, renameSync, statSync } = require("node:fs")
 const { join } = require("node:path")
 
 // Indexed by builder-util's Arch enum.
@@ -46,6 +46,15 @@ function checkPackagedResources(resourcesDir, platform, arch) {
   return `${platform}-${arch}`
 }
 
+/** The resident process takes the main executable's name and starts Electron itself. */
+function installResident(appOutDir, executableName, releaseDir) {
+  const resident = join(releaseDir, "life-board-app")
+  if (!existsSync(resident)) throw new Error(`Missing resident binary at ${resident}. Run cargo build -p life-board-resident --release first.`)
+  const main = join(appOutDir, executableName)
+  renameSync(main, join(appOutDir, "life-board-window"))
+  copyFileSync(resident, main)
+}
+
 async function afterPack(context) {
   const arch = ARCHES[context.arch]
   const target = checkPackagedResources(context.packager.getResourcesDir(context.appOutDir), context.electronPlatformName, arch)
@@ -55,9 +64,15 @@ async function afterPack(context) {
     require("./macos-package.cjs").checkMacPackage(join(context.appOutDir, `${name}.app`), arch, name)
   }
   console.log(`  • checked API binary  target=${target}`)
+  // Opt-in: the MVP uses a separate profile, so a normal package must never include it.
+  if (target === "linux-x64" && process.env.LIFE_BOARD_RESIDENT === "1") {
+    installResident(context.appOutDir, context.packager.executableName, join(context.packager.projectDir, "target", "release"))
+    console.log("  • installed the resident process  (MVP)")
+  }
 }
 
 module.exports = afterPack
 module.exports.default = afterPack
 module.exports.BACKEND_TARGETS = BACKEND_TARGETS
 module.exports.checkPackagedResources = checkPackagedResources
+module.exports.installResident = installResident

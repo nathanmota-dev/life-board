@@ -27,6 +27,7 @@
     "build": "cargo build -p life-board-api --locked && npm run build:app",
     "package": "cargo build -p life-board-api --release --locked && npm run build:app && electron-builder --config desktop/electron-builder.yml --publish never",
     "package:linux": "cargo build -p life-board-api --release --locked && npm run build:app && electron-builder --config desktop/electron-builder.yml --linux AppImage deb --x64 --publish never",
+    "package:linux:resident": "cargo build -p life-board-api -p life-board-resident --release --locked && npm run build:app && LIFE_BOARD_RESIDENT=1 electron-builder --config desktop/electron-builder.yml --linux AppImage --x64 --publish never -c.directories.output=release/resident",
     "package:win": "cargo build -p life-board-api --release --locked && npm run build:app && electron-builder --config desktop/electron-builder.yml --win nsis --x64 --publish never",
     "package:mac:x64": "cargo build -p life-board-api --release --locked && npm run build:app && electron-builder --config desktop/electron-builder.yml --mac dmg zip --x64 --publish never -c.directories.output=release/mac-x64",
     "package:mac:arm64": "cargo build -p life-board-api --release --locked && npm run build:app && electron-builder --config desktop/electron-builder.yml --mac dmg zip --arm64 --publish never -c.directories.output=release/mac-arm64",
