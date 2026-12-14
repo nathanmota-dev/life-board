@@ -83,14 +83,20 @@ jobs:
             package)
               cargo test --workspace --locked --no-run
               # cargo-llvm-cov has no build-only mode, so this also runs the tests.
+              # Clean workspace artifacts before and after so the cache keeps
+              # compiled dependencies without stale workspace coverage binaries.
+              cargo llvm-cov clean --workspace
               cargo llvm-cov --workspace --locked --no-report
+              cargo llvm-cov clean --workspace
               cargo build -p life-board-api --release --locked
               ;;
             e2e)
               cargo build -p life-board-api --locked --features e2e --target-dir target/e2e
               ;;
             quality)
+              cargo llvm-cov clean --workspace
               cargo llvm-cov --workspace --locked --no-report
+              cargo llvm-cov clean --workspace
               ;;
             bench)
               cargo bench --manifest-path src-tauri/crates/api/Cargo.toml --locked --bench date --no-run
