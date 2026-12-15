@@ -19,7 +19,8 @@ vi.mock("electron", () => ({
   },
 }))
 
-const { confirmSecretsReset, loadSecretKey, resetSecretKey, UnreadableSecretKeyError } = await import("./secret-key")
+const { confirmSecretsReset, KeyringUnavailableError, loadSecretKey, resetSecretKey, UnreadableSecretKeyError } =
+  await import("./secret-key")
 
 const platform = process.platform
 let dataDir: string
@@ -72,6 +73,7 @@ describe("loadSecretKey", () => {
     keyring.available = true
     keyring.backend = "basic_text"
     expect(() => loadSecretKey(dataDir)).toThrow("Nenhum chaveiro do sistema encontrado")
+    expect(() => loadSecretKey(dataDir)).toThrow(KeyringUnavailableError)
     expect(existsSync(file("secret.key.enc"))).toBe(false)
   })
 

@@ -16,6 +16,7 @@ import { registerPomodoro } from "./pomodoro"
 import { loadRenderer, secureWebPreferences } from "./renderer"
 import { confirmSecretsReset } from "./secret-key"
 import type { SecretKey } from "./secret-key"
+import { exportSecretKey, ExportExitCode, isSecretKeyExport } from "./secret-key-export"
 import { openSecretKey } from "./secret-key-recovery"
 import { registerStartupSettings } from "./startup-settings"
 import { createTray } from "./tray"
@@ -78,7 +79,15 @@ function launchBackend({ key, resetSecrets }: SecretKey) {
   return backend.url
 }
 
-if (!app.requestSingleInstanceLock()) {
+if (isSecretKeyExport()) {
+  // Only hands the key to the resident process: no lock, window, tray, backend or updater.
+  void app.whenReady()
+    .then(() => exportSecretKey(app.getPath("userData")))
+    .then((code) => app.exit(code), (error: unknown) => {
+      console.error("Não foi possível exportar a chave dos segredos:", error)
+      app.exit(ExportExitCode.failed)
+    })
+} else if (!app.requestSingleInstanceLock()) {
   app.quit()
 } else {
   let initialized = false

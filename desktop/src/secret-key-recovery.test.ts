@@ -12,10 +12,11 @@ vi.mock("./secret-key", () => ({
   loadSecretKey: mocks.loadSecretKey,
   resetSecretKey: mocks.resetSecretKey,
   UnreadableSecretKeyError: class UnreadableSecretKeyError extends Error {},
+  KeyringUnavailableError: class KeyringUnavailableError extends Error {},
 }))
 
-const { openSecretKey } = await import("./secret-key-recovery")
-const { UnreadableSecretKeyError } = await import("./secret-key")
+const { openSecretKey, tryOpenSecretKey } = await import("./secret-key-recovery")
+const { KeyringUnavailableError, UnreadableSecretKeyError } = await import("./secret-key")
 
 const events: string[] = []
 beforeEach(() => {
@@ -68,5 +69,15 @@ describe("openSecretKey", () => {
     mocks.resetSecretKey.mockReturnValue(key)
     expect(openSecretKey("/data")).toEqual({ key, resetSecrets: true })
     expect(mocks.resetSecretKey).toHaveBeenCalledWith("/data")
+  })
+
+  it("tells a missing keyring, a kept key and other failures apart", () => {
+    mocks.loadSecretKey.mockImplementation(() => { throw new KeyringUnavailableError("no keyring") })
+    expect(tryOpenSecretKey("/data")).toEqual({ status: "keyring-unavailable" })
+    mocks.loadSecretKey.mockImplementation(() => { throw new Error("EACCES") })
+    expect(tryOpenSecretKey("/data")).toEqual({ status: "failed" })
+    mocks.loadSecretKey.mockImplementation(() => { throw new UnreadableSecretKeyError("unreadable") })
+    expect(tryOpenSecretKey("/data")).toEqual({ status: "quit" })
+    expect(mocks.resetSecretKey).not.toHaveBeenCalled()
   })
 })

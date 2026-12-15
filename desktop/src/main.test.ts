@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   registerStartupSettings: vi.fn(), registerCaptureShortcut: vi.fn(), unregisterCaptureShortcut: vi.fn(),
   registerUpdates: vi.fn(), registerDirectoryPicker: vi.fn(), registerGpuRelease: vi.fn(),
   createTray: vi.fn(), loadWindowState: vi.fn(), applyChromiumSwitches: vi.fn(),
+  isSecretKeyExport: vi.fn(), exportSecretKey: vi.fn(), exit: vi.fn(),
 }))
 
 class MockWindow extends EventEmitter {
@@ -32,7 +33,7 @@ const createWindow = vi.fn(function () {
 const backend = { url: Promise.resolve("http://127.0.0.1:1234"), stop: vi.fn() }
 const app = Object.assign(new EventEmitter(), {
   requestSingleInstanceLock: mocks.requestSingleInstanceLock,
-  whenReady: mocks.whenReady, quit: mocks.quit,
+  whenReady: mocks.whenReady, quit: mocks.quit, exit: mocks.exit,
   getPath: vi.fn(() => "/tmp/life-board-test"), getAppPath: vi.fn(() => "/app"),
   getVersion: vi.fn(() => "1.0.0"), isPackaged: false,
   dock: { setIcon: vi.fn() }, setAppUserModelId: vi.fn(),
@@ -59,6 +60,9 @@ vi.mock("./pomodoro", () => ({ registerPomodoro: mocks.registerPomodoro, isPomod
 vi.mock("./renderer", () => ({ loadRenderer: mocks.loadRenderer, secureWebPreferences: {} }))
 vi.mock("./secret-key", () => ({ confirmSecretsReset: mocks.confirmSecretsReset }))
 vi.mock("./secret-key-recovery", () => ({ openSecretKey: mocks.openSecretKey }))
+vi.mock("./secret-key-export", () => ({
+  isSecretKeyExport: mocks.isSecretKeyExport, exportSecretKey: mocks.exportSecretKey, ExportExitCode: { failed: 1 },
+}))
 vi.mock("./startup-settings", () => ({
   registerStartupSettings: mocks.registerStartupSettings, keepInBackground: mocks.keepInBackground,
 }))
@@ -85,6 +89,7 @@ beforeEach(() => {
   mocks.startBackend.mockImplementation(() => backend)
   mocks.loadRenderer.mockResolvedValue(undefined)
   mocks.openSecretKey.mockImplementation(() => ({ key: Buffer.alloc(32), resetSecrets: false }))
+  mocks.isSecretKeyExport.mockReturnValue(false)
 })
 afterEach(() => {
   app.removeAllListeners()
@@ -345,6 +350,37 @@ describe("single-instance startup", () => {
     await ready()
     await new Promise((resolve) => setTimeout(resolve))
     expect(mocks.confirmSecretsReset).not.toHaveBeenCalled()
+  })
+})
+
+describe("secret key export", () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve))
+
+  it.each([0, 3, 4])("exits with the export's code %i and starts nothing else", async (code) => {
+    mocks.isSecretKeyExport.mockReturnValue(true)
+    mocks.exportSecretKey.mockResolvedValue(code)
+    await import("./main")
+    expect(mocks.exportSecretKey).not.toHaveBeenCalled()
+    await ready()
+    await settle()
+    expect(mocks.exportSecretKey).toHaveBeenCalledExactlyOnceWith("/tmp/life-board-test")
+    expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(code)
+    for (const initialize of [
+      mocks.requestSingleInstanceLock, mocks.handle, mocks.openSecretKey, mocks.startBackend, createWindow,
+      mocks.createTray, mocks.registerNotifications, mocks.registerPomodoro, mocks.registerCaptureShortcut,
+      mocks.registerUpdates, mocks.registerGpuRelease, mocks.quit,
+    ]) expect(initialize).not.toHaveBeenCalled()
+    expect(app.listenerCount("second-instance")).toBe(0)
+  })
+
+  it("exits with the failure code when the export throws", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    mocks.isSecretKeyExport.mockReturnValue(true)
+    mocks.exportSecretKey.mockRejectedValue(new Error("disk full"))
+    await import("./main")
+    await ready()
+    await settle()
+    expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(1)
   })
 })
 

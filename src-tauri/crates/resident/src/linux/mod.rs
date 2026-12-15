@@ -2,6 +2,8 @@ mod icon;
 mod instance;
 mod notification;
 mod profile;
+mod secret_key;
+mod secret_service;
 mod timer;
 mod tray;
 
@@ -19,6 +21,8 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use self::profile::Args;
+use self::secret_key::{ElectronExporter, OpenError};
+use self::secret_service::SecretService;
 use self::timer::{Status, Timer};
 use self::tray::{Action, AppTray, View};
 
@@ -50,13 +54,40 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     let profile = profile::prepare(args.profile, &config)?;
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set.")?;
     let socket = instance::socket_path(Path::new(&runtime_dir), &profile);
+    // Claimed before the key, so two starts never open two dialogs or race to create it.
     let Some(listener) = instance::claim(&socket, args.hidden)? else { return Ok(()) };
 
-    let (key, created) = profile::key(&profile)?;
-    let mut options = ServerOptions::new(&profile, key);
-    options.reset_secrets = created;
+    let keyring = SecretService::new(
+        zbus::Connection::session()
+            .await
+            .inspect_err(|error| {
+                tracing::warn!("no session bus for the keyring: {error}");
+            })
+            .ok(),
+    );
+    let window_binary = std::env::current_exe()?.with_file_name(WINDOW_BINARY);
+    let exporter = ElectronExporter { binary: window_binary, profile: profile.clone(), args: args.rest.clone() };
+    let secret_key = match secret_key::open(&profile, &keyring, &exporter).await {
+        Ok(secret_key) => secret_key,
+        Err(OpenError::Quit) => {
+            tracing::info!("quitting: the secret key stays as it is");
+            let _ = std::fs::remove_file(socket);
+            return Ok(());
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(socket);
+            return Err(error.into());
+        }
+    };
+    let reset_secrets = secret_key.reset_secrets;
+    let mut options = ServerOptions::new(&profile, secret_key.into_bytes());
+    options.reset_secrets = reset_secrets;
     let server = start_server(options).await?;
     tracing::info!("api ready in {} ms at {}", started.elapsed().as_millis(), server.url);
+    if reset_secrets && let Err(error) = secret_key::confirm_reset(&profile) {
+        tracing::warn!("clearing the secret reset marker failed: {error}");
+    }
+    profile::remove_mvp_key(&profile);
 
     let (actions, mut requests) = unbounded_channel();
     let mut timer = Timer::load(&profile);

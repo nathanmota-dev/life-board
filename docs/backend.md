@@ -36,7 +36,8 @@ por variável de ambiente ou argumento. No
 Linux, o app não inicia sem um chaveiro de verdade, para não cair no modo
 `basic_text`. Quando a chave é trocada (`resetSecrets`), a API apaga
 `github_settings` e `google_settings`, que só guardam esses segredos e o que
-depende deles; o resto do perfil fica.
+depende deles; o resto do perfil fica. O processo residente guarda uma cópia
+dela no chaveiro; veja [Chave dos segredos no processo residente](#chave-dos-segredos-no-processo-residente).
 
 A conexão com o Google usa OAuth 2.0 com PKCE (`S256`), com o crate `oauth2` sobre
 o `reqwest` do workspace. O login abre no navegador padrão, e o Google devolve o
@@ -51,6 +52,42 @@ Ainda não há login. Só `/api/health` e o retorno do OAuth do Google
 autenticação chegar, basta implementar esse trait.
 
 O React recebe a URL da API com `window.desktop.getApiBaseUrl()`.
+
+## Chave dos segredos no processo residente
+
+O processo residente (`src-tauri/crates/resident`, só no Linux e só no pacote de
+`npm run package:linux:resident`) inicia a API antes de existir qualquer Electron, então
+precisa da chave sozinho. O `secret.key.enc` continua sendo a fonte da verdade: só o
+Electron cria, lê ou redefine esse arquivo, e a versão anterior continua abrindo o perfil.
+
+- **Cópia.** O processo residente guarda uma cópia da chave em um item próprio do
+  chaveiro, pela API Secret Service (`src/linux/secret_service.rs`). Os atributos
+  identificam o app e a pasta do perfil, então dois perfis nunca dividem uma chave. O
+  segredo do item é o SHA-256 do `secret.key.enc` de onde a chave veio, seguido da chave.
+- **Hash.** A cada início, o processo lê o `secret.key.enc` e compara o hash. Se bater,
+  usa a cópia e o Electron não é iniciado. Se o item não existir, estiver corrompido ou o
+  arquivo tiver mudado (por exemplo, a 1.5.1 redefiniu a chave), a cópia é ignorada.
+- **Exportação.** Sem cópia válida, o processo roda `life-board-window
+  --export-secret-key` uma vez, sem janela, API, bandeja nem atualizador
+  (`desktop/src/secret-key-export.ts`). O Electron usa o mesmo `openSecretKey`, com o
+  diálogo de recuperação, e responde com uma linha JSON no stdout, no formato
+  `secret-key` do sidecar (`key`, `resetSecrets`). Os códigos de saída separam sucesso
+  (0), o usuário sair (3), a falta de chaveiro (4) e outras falhas. Depois o processo
+  salva a cópia; se salvar falhar, ele só registra o erro e exporta de novo no próximo
+  início.
+- **Perfil novo.** Segue o mesmo caminho: o Electron cria o `secret.key.enc` e o
+  `secret.key.reset`. O processo residente nunca cria uma chave. O `mvp.key` do MVP é
+  apagado.
+- **Redefinição.** O `secret.key.reset` mantém o significado. O processo só o apaga
+  depois que a API iniciou e já descartou os segredos antigos.
+- **Chaveiro bloqueado ou ausente.** Um chaveiro bloqueado mostra o pedido de senha do
+  próprio chaveiro. Sem chaveiro, ou se o usuário sair do diálogo, nenhuma chave é criada e
+  o processo encerra sem iniciar a API.
+- **Exposição.** A mesma de hoje: a chave do Chromium também fica no chaveiro da sessão,
+  legível pelos programas do próprio usuário depois de desbloqueado. A cópia usa a sessão
+  `plain` do Secret Service, então passa pelo barramento da sessão como a chave do
+  Chromium. Ela nunca vai para argumentos, variáveis de ambiente, arquivos temporários ou
+  logs, e as cópias em memória são zeradas depois do uso.
 
 ## Migrations
 
