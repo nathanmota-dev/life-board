@@ -2,10 +2,9 @@
 
 use std::collections::HashMap;
 
+use life_board_api::services::pomodoro::timer::Phase;
 use zbus::Connection;
 use zbus::zvariant::Value;
-
-use super::timer::Phase;
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";

@@ -21,6 +21,11 @@ const BUS_CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bu
 const WINDOW_SCRIPT: &str = r#"#!/bin/sh
 echo "$LIFE_BOARD_RESIDENT_URL $* token=$XDG_ACTIVATION_TOKEN" >>"$TEST_DIR/windows"
 mkdir "$TEST_DIR/window.lock" 2>/dev/null || exit 0
+if [ -n "$WINDOW_REQUEST" ]; then
+  echo "a log line"
+  echo "$WINDOW_REQUEST"
+  head -n 3 >"$TEST_DIR/window-messages.tmp" && mv "$TEST_DIR/window-messages.tmp" "$TEST_DIR/window-messages"
+fi
 exec sleep 60
 "#;
 
@@ -196,6 +201,33 @@ fn keeps_the_timer_and_the_api_without_a_window() {
     desktop.click(&resident, "Quit");
     assert!(exit(&mut resident).success());
     assert!(std::net::TcpStream::connect(url.trim_start_matches("http://")).is_err());
+}
+
+#[test]
+fn the_window_controls_the_same_timer_as_the_tray() {
+    let desktop = Desktop::new();
+    let request = r#"{"type":"pomodoro-dispatch","id":1,"command":{"type":"start"}}"#;
+    let mut resident = desktop.command().env("WINDOW_REQUEST", request).spawn().expect("resident");
+    let messages =
+        until("the window's messages", || std::fs::read_to_string(desktop.dir.path().join("window-messages")).ok());
+    let messages: Vec<serde_json::Value> =
+        messages.lines().map(|line| serde_json::from_str(line).expect("json line")).collect();
+    let summary: Vec<_> =
+        messages.iter().map(|message| (message["type"].as_str(), message["state"]["status"].as_str())).collect();
+    assert_eq!(
+        summary,
+        [
+            (Some("pomodoro-state"), Some("idle")),
+            (Some("pomodoro-reply"), Some("running")),
+            (Some("pomodoro-state"), Some("running"))
+        ]
+    );
+    desktop.wait_for_label(&resident, "Pause");
+    let saved =
+        std::fs::read_to_string(desktop.dir.path().join(".config/life-board-app-mvp/pomodoro.json")).expect("saved");
+    assert!(saved.contains(r#""settings":{"focusMinutes":25"#), "{saved}");
+    desktop.click(&resident, "Quit");
+    assert!(exit(&mut resident).success());
 }
 
 #[test]

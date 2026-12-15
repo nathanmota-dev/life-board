@@ -8,6 +8,7 @@ import { AppUpdater } from "electron-updater"
 import { BaseUpdater } from "electron-updater/out/BaseUpdater"
 import { MacUpdateAdapter } from "./update-driver-macos"
 import { WindowsUpdateAdapter } from "./update-driver-windows"
+import { UpdateFailure } from "./update-state"
 import { AppUpdates } from "./app-updates"
 import { createUpdateDriver } from "./update-driver"
 import type { UpdateLifecycle } from "./update-driver"
@@ -115,6 +116,17 @@ describe("native updater contracts", () => {
     updates.dispose()
     expect(lifecycle.restart).not.toHaveBeenCalled()
     expect(current.listenerCount("download-progress")).toBe(0)
+  })
+
+  it("does not hand off to the Windows installer when the timer cannot be kept", async () => {
+    const { updates } = create("nsis")
+    await updates.check()
+    await updates.download()
+    lifecycle.prepare = vi.fn().mockRejectedValue(new UpdateFailure("storage"))
+    await updates.install()
+    expect(updates.getState()).toMatchObject({ error: "storage" })
+    expect(native.quitAndInstall).not.toHaveBeenCalled()
+    expect(lifecycle.cancel).toHaveBeenCalledOnce()
   })
 
   it("waits for native macOS signature staging, preserves state and restarts exactly once", async () => {

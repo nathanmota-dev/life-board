@@ -47,7 +47,8 @@ export async function replaceAppImage(source: string, destination: string, sha51
 }
 
 export type UpdateLifecycle = {
-  prepare: () => void
+  /** Saves what the restart must keep; rejects when it can't, so the update doesn't restart. */
+  prepare: () => Promise<void>
   cancel: () => void
   restart: (executable?: string) => void
 }
@@ -111,13 +112,13 @@ export function createUpdateDriver(format: NonNullable<UpdateState["format"]>, i
           const code = (error as { code?: number }).code
           throw new UpdateFailure(code === 126 || code === 127 ? "permission" : "installation")
         }
-        lifecycle.prepare()
+        await lifecycle.prepare()
         lifecycle.restart()
       } else {
         const destination = process.env.APPIMAGE
         if (!destination) throw new UpdateFailure("permission")
         await replaceAppImage(downloaded, destination, selected.files[0].sha512)
-        lifecycle.prepare()
+        await lifecycle.prepare()
         lifecycle.restart(destination)
       }
     },

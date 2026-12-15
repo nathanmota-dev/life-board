@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { DEFAULT_SETTINGS, createState, emptyDay } from "../../../desktop/src/pomodoro-timer"
+import { pomodoroStateFixture } from "@/test/pomodoro-fixtures"
 import { usePomodoro } from "./use-pomodoro"
 
 afterEach(() => {
@@ -13,7 +13,7 @@ describe("usePomodoro", () => {
     vi.useFakeTimers()
     const now = Date.now()
     const state = {
-      ...createState(DEFAULT_SETTINGS, emptyDay(now)),
+      ...pomodoroStateFixture(),
       status: "running" as const,
       endsAt: now + 60_000,
       durationMs: 60_000,

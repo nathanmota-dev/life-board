@@ -116,7 +116,7 @@ export function createNativeUpdateDriver(format: "nsis" | "mac", installedVersio
           await nativeEvent(autoUpdater, "update-downloaded", updater, stopped.signal, () => autoUpdater.checkForUpdates())
           staged = true
         }
-        lifecycle.prepare()
+        await lifecycle.prepare()
         await nativeEvent(app, "will-quit", updater, stopped.signal, () => updater.quitAndInstall(), true)
       } catch (error) {
         if (updater instanceof WindowsUpdateAdapter) updater.cancelInstall()

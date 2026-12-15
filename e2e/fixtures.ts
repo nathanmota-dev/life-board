@@ -15,6 +15,8 @@ type NativeState = {
   shortcuts: Record<string, () => void>
   menu: { items: { label: string; click: () => void; enabled: boolean }[] }
   relaunch: unknown[]
+  /** Resolves once the API has answered every pomodoro command sent so far. */
+  pomodoroSettled: () => Promise<void>
 }
 declare global { var e2e: NativeState }
 
@@ -186,6 +188,7 @@ export class Workspace {
     return async () => { release(); await this.app.context().unroute(pattern, handler) }
   }
   async advance(ms: number) {
+    await this.app.evaluate(() => globalThis.e2e.pomodoroSettled())
     this.offset += ms
     writeFileSync(join(this.home, "clock.tmp"), String(this.offset))
     renameSync(join(this.home, "clock.tmp"), join(this.home, "clock"))

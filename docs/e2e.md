@@ -77,6 +77,10 @@ não entram no pacote de produção:
   O servidor também aceita `POST`, `PATCH` (com `If-Match`) e `DELETE` de eventos, e
   registra cada chamada com seu `If-Match` e corpo. `LIFE_BOARD_E2E_GOOGLE_SYNC=off`
   desliga a sincronização periódica da API; o envio das mudanças continua.
+- O timer do Pomodoro roda na API, e os comandos chegam a ela pelo stdin. Antes de
+  avançar o relógio, `workspace.advance()` espera a resposta de todo comando já
+  enviado (`globalThis.e2e.pomodoroSettled()`, em `e2e/support/main.cjs`), para que um
+  clique na bandeja seguido de um avanço não dependa da ordem entre os processos.
 - Esse servidor responde REST/GraphQL sintético na fronteira HTTP do GitHub. Token de teste, conta, PRs, issues, contribuições e repositórios são
   fictícios. Cenários incluem conta vazia, credenciais inválidas e falhas externas.
 - Geolocalização e Open-Meteo são interceptados no renderer. Requisições externas
