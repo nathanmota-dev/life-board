@@ -1,16 +1,13 @@
 //! The MVP's own profile. It never touches the installed app's data.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{Error, ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
-
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 
 const REAL_PROFILE: &str = "life-board-app";
 const MVP_PROFILE: &str = "life-board-app-mvp";
-const KEY_FILE: &str = "mvp.key";
+/// The MVP's plain-text key, replaced by `secret.key.enc` and the keyring copy.
+const MVP_KEY_FILE: &str = "mvp.key";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Args {
@@ -55,18 +52,13 @@ fn refused() -> Error {
     Error::new(ErrorKind::PermissionDenied, "the MVP refuses to run on the installed app's profile")
 }
 
-/// The profile's key and whether it was just created. MVP only: a file instead of the keyring.
-pub fn key(profile: &Path) -> std::io::Result<(Vec<u8>, bool)> {
-    let path = profile.join(KEY_FILE);
-    if path.exists() {
-        let key = STANDARD.decode(std::fs::read(path)?).map_err(|error| Error::new(ErrorKind::InvalidData, error))?;
-        return Ok((key, false));
+/// Deletes the plain-text key the MVP left behind; the keyring now protects the key.
+pub fn remove_mvp_key(profile: &Path) {
+    match std::fs::remove_file(profile.join(MVP_KEY_FILE)) {
+        Ok(()) => tracing::info!("removed the MVP's plain-text key"),
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!("removing the MVP's plain-text key failed: {error}"),
     }
-    let mut key = vec![0; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut key)?;
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
-    file.write_all(STANDARD.encode(&key).as_bytes())?;
-    Ok((key, true))
 }
 
 #[cfg(test)]
@@ -89,11 +81,14 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_key_between_runs() {
+    fn removes_the_mvp_key() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let (key, created) = key(dir.path()).expect("new key");
-        assert!(created && key.len() == 32);
-        assert_eq!(super::key(dir.path()).expect("saved key"), (key, false));
+        remove_mvp_key(dir.path());
+        std::fs::write(dir.path().join(MVP_KEY_FILE), "plain").expect("MVP key");
+        remove_mvp_key(dir.path());
+        assert!(!dir.path().join(MVP_KEY_FILE).exists());
+        std::fs::create_dir(dir.path().join(MVP_KEY_FILE)).expect("a folder in its place");
+        remove_mvp_key(dir.path());
     }
 
     #[test]

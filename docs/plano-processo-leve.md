@@ -4,8 +4,9 @@
 
 Status em 15/12/2026: a fase 0 passou em todos os critérios medidos
 ([resultados](processo-leve-resultados.md)). Falta o teste na sessão real. A fase 1 foi
-feita: o timer roda na API em todos os sistemas. As fases 2 a 6 não começaram, e nenhum
-pacote normal inclui o processo residente.
+feita: o timer roda na API em todos os sistemas. A fase 2 (chave dos segredos) também
+está feita. As fases 3 a 6 não começaram, e nenhum pacote normal inclui o processo
+residente.
 
 ## Objetivo
 
@@ -139,18 +140,20 @@ O atalho global pelo portal passou para a fase 4.
 
 Pode ser publicada sozinha; ainda não economiza memória.
 
-### Fase 2: chave dos segredos (1 a 2 dias)
+### Fase 2: chave dos segredos (feita)
 
-Hoje só o Electron decifra `secret.key.enc`, com `safeStorage`. O processo residente
-precisa da chave antes de iniciar a API.
+Só o Electron decifra `secret.key.enc`, com `safeStorage`. O processo residente
+precisa da chave antes de iniciar a API. Veja [Backend](backend.md#chave-dos-segredos-no-processo-residente).
 
-- Guardar a chave em um item próprio no chaveiro do sistema (Secret Service).
-- Se esse item não existir e houver `secret.key.enc`, abrir o Electron oculto uma vez
-  para decifrar e entregar a chave pelo stdin, nunca por argumento, ambiente ou log.
-- **Nunca** criar uma chave nova quando `secret.key.enc` existir. Isso apagaria o token
-  do GitHub e a conta do Google.
-- Manter `secret.key.enc` intacto, para permitir voltar à versão anterior.
-- Com o chaveiro bloqueado ou ilegível, abrir o Electron com o diálogo atual.
+- [x] Guardar uma cópia da chave em um item próprio no chaveiro do sistema (Secret
+  Service), com o SHA-256 do `secret.key.enc` de origem.
+- [x] Sem cópia válida, abrir o Electron uma vez, sem janela (`--export-secret-key`), para
+  decifrar e entregar a chave pelo stdout, nunca por argumento, ambiente, arquivo ou log.
+- [x] **Nunca** criar uma chave no processo residente. Um perfil novo também passa pelo
+  Electron, que cria o `secret.key.enc`.
+- [x] Manter `secret.key.enc` intacto, para permitir voltar à versão anterior.
+- [x] Com o chaveiro bloqueado ou ausente, o Electron mostra o diálogo ou o erro de hoje.
+- [x] Remover o `mvp.key` em texto puro do MVP.
 
 ### Fase 3: processo residente, bandeja e janelas (4 a 5 dias)
 

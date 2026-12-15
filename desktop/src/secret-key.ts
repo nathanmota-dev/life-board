@@ -19,17 +19,20 @@ export type SecretKey = { key: Buffer; resetSecrets: boolean }
 /** The key file exists but the keyring can't decrypt it; only a reset recovers. */
 export class UnreadableSecretKeyError extends Error {}
 
+/** No real system keyring: no key is read or created. */
+export class KeyringUnavailableError extends Error {}
+
 /**
  * Loads the AES key that encrypts secrets in the database, creating it on
  * first run. Must be called after `app` is ready.
  */
 export function loadSecretKey(dataDir: string): SecretKey {
   if (!safeStorage.isEncryptionAvailable()) {
-    throw new Error("O chaveiro do sistema não está disponível para proteger a chave.")
+    throw new KeyringUnavailableError("O chaveiro do sistema não está disponível para proteger a chave.")
   }
   // `basic_text` uses a password hardcoded in Chromium, which protects nothing.
   if (process.platform === "linux" && safeStorage.getSelectedStorageBackend() === "basic_text") {
-    throw new Error("Nenhum chaveiro do sistema encontrado (instale o gnome-keyring ou o KWallet).")
+    throw new KeyringUnavailableError("Nenhum chaveiro do sistema encontrado (instale o gnome-keyring ou o KWallet).")
   }
 
   const keyPath = join(dataDir, KEY_FILE)
