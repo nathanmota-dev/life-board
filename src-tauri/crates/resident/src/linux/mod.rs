@@ -57,14 +57,13 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     // Claimed before the key, so two starts never open two dialogs or race to create it.
     let Some(listener) = instance::claim(&socket, args.hidden)? else { return Ok(()) };
 
-    let keyring = SecretService::new(
-        zbus::Connection::session()
-            .await
-            .inspect_err(|error| {
-                tracing::warn!("no session bus for the keyring: {error}");
-            })
-            .ok(),
-    );
+    let keyring = SecretService::new(match zbus::Connection::session().await {
+        Ok(connection) => Some(connection),
+        Err(error) => {
+            tracing::warn!("no session bus for the keyring: {error}");
+            None
+        }
+    });
     let window_binary = std::env::current_exe()?.with_file_name(WINDOW_BINARY);
     let exporter = ElectronExporter { binary: window_binary, profile: profile.clone(), args: args.rest.clone() };
     let secret_key = match secret_key::open(&profile, &keyring, &exporter).await {

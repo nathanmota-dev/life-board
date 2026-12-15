@@ -175,7 +175,6 @@ pub struct ElectronExporter {
 
 impl Exporter for ElectronExporter {
     async fn export(&self) -> Result<SecretKey, OpenError> {
-        let failed = |what: &str, error: std::io::Error| OpenError::Export(format!("{what}: {error}"));
         let mut child = Command::new(&self.binary)
             .args(&self.args)
             .arg(format!("--user-data-dir={}", self.profile.display()))
@@ -186,13 +185,13 @@ impl Exporter for ElectronExporter {
             .stdout(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|error| failed("starting Electron failed", error))?;
+            .map_err(failed("starting Electron failed"))?;
         // Room for the line up front, so no reallocation leaves a copy behind.
         let mut output = Zeroizing::new(Vec::with_capacity(4096));
         if let Some(mut stdout) = child.stdout.take() {
-            stdout.read_to_end(&mut output).await.map_err(|error| failed("reading Electron's answer failed", error))?;
+            stdout.read_to_end(&mut output).await.map_err(failed("reading Electron's answer failed"))?;
         }
-        let status = child.wait().await.map_err(|error| failed("waiting for Electron failed", error))?;
+        let status = child.wait().await.map_err(failed("waiting for Electron failed"))?;
         match status.code() {
             Some(0) => parse(&output),
             Some(EXIT_QUIT) => Err(OpenError::Quit),
@@ -200,6 +199,10 @@ impl Exporter for ElectronExporter {
             _ => Err(OpenError::Export(format!("Electron ended with {status}"))),
         }
     }
+}
+
+fn failed(what: &'static str) -> impl FnOnce(std::io::Error) -> OpenError {
+    move |error| OpenError::Export(format!("{what}: {error}"))
 }
 
 /// The sidecar's `secret-key` line.

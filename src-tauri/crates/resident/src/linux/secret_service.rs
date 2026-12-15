@@ -212,3 +212,22 @@ impl Keyring for SecretService {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::linux::secret_key::attributes;
+
+    #[tokio::test]
+    async fn fails_every_call_without_a_session_bus() {
+        let keyring = SecretService::new(None);
+        let attributes = attributes(Path::new("/profile"));
+        let error = keyring.find(&attributes).await.expect_err("no bus");
+        assert!(error.to_string().contains("no session bus"), "{error}");
+        assert!(keyring.save(&attributes, "label", &[1; 64]).await.is_err());
+        assert!(keyring.delete(&attributes).await.is_err());
+    }
+}

@@ -28,6 +28,8 @@ pub struct Store {
     pub locked: bool,
     /// The user closes the unlock prompt.
     pub dismiss: bool,
+    /// Creating, deleting, closing a session and prompting all fail.
+    pub broken: bool,
     pub prompts: usize,
     pub reads: usize,
     created: usize,
@@ -111,7 +113,7 @@ impl Collection {
             .ok_or_else(|| zbus::fdo::Error::InvalidArgs("attributes".to_owned()))?;
         let item = {
             let mut store = locked(&self.0);
-            if store.locked {
+            if store.locked || store.broken {
                 return Err(zbus::fdo::Error::AccessDenied("locked".to_owned()));
             }
             if replace {
@@ -134,17 +136,23 @@ struct ItemObject(Shared, String);
 
 #[zbus::interface(name = "org.freedesktop.Secret.Item")]
 impl ItemObject {
-    fn delete(&self) -> OwnedObjectPath {
-        locked(&self.0).items.retain(|item| item.path != self.1);
-        path("/")
+    fn delete(&self) -> zbus::fdo::Result<OwnedObjectPath> {
+        let mut store = locked(&self.0);
+        if store.broken {
+            return Err(zbus::fdo::Error::Failed("broken".to_owned()));
+        }
+        store.items.retain(|item| item.path != self.1);
+        Ok(path("/"))
     }
 }
 
-struct Session;
+struct Session(Shared);
 
 #[zbus::interface(name = "org.freedesktop.Secret.Session")]
 impl Session {
-    fn close(&self) {}
+    fn close(&self) -> zbus::fdo::Result<()> {
+        if locked(&self.0).broken { Err(zbus::fdo::Error::Failed("broken".to_owned())) } else { Ok(()) }
+    }
 }
 
 struct Prompt(Shared);
@@ -158,6 +166,9 @@ impl Prompt {
     ) -> zbus::fdo::Result<()> {
         let dismissed = {
             let mut store = locked(&self.0);
+            if store.broken {
+                return Err(zbus::fdo::Error::Failed("broken".to_owned()));
+            }
             store.prompts += 1;
             store.locked = store.dismiss;
             store.dismiss
@@ -188,7 +199,7 @@ impl FakeSecretService {
                     .name("org.freedesktop.secrets")?
                     .serve_at(ROOT, Service(store.clone()))?
                     .serve_at(COLLECTION, Collection(store.clone()))?
-                    .serve_at(SESSION, Session)?
+                    .serve_at(SESSION, Session(store.clone()))?
                     .serve_at(PROMPT, Prompt(store.clone()))?
                     .build()
                     .await

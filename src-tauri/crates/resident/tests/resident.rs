@@ -93,7 +93,7 @@ impl Desktop {
     }
 
     fn run_on(&self, profile: &Path, args: &[&str]) -> Child {
-        self.command().arg(format!("--user-data-dir={}", profile.display())).args(args).spawn().expect("resident")
+        spawn(self.command().arg(format!("--user-data-dir={}", profile.display())).args(args))
     }
 
     /// The binary with nothing of the real session in reach.
@@ -188,6 +188,20 @@ impl Drop for Desktop {
     }
 }
 
+/// Another test may fork while this one still holds the copied binary open for writing; the
+/// leaked descriptor closes at its exec, so trying again is enough.
+fn spawn(command: &mut Command) -> Child {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match command.spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result.expect("resident"),
+        }
+    }
+}
+
 fn exit(child: &mut Child) -> ExitStatus {
     until("the process to exit", || child.try_wait().expect("wait"))
 }
@@ -235,7 +249,7 @@ fn keeps_the_timer_and_the_api_without_a_window() {
 #[test]
 fn opens_the_window_on_a_normal_start_and_stops_on_sigterm() {
     let desktop = Desktop::new();
-    let mut resident = desktop.command().spawn().expect("resident");
+    let mut resident = spawn(&mut desktop.command());
     let window = until("the window", || desktop.windows().pop());
     let profile = desktop.dir.path().join(".config/life-board-app-mvp");
     assert!(window.contains(&format!(" --user-data-dir={} ", profile.display())));
@@ -279,13 +293,13 @@ fn keeps_a_copy_of_the_key_in_the_keyring() {
     keyring.store().locked = true; // Locked at login: saving the copy prompts once.
 
     // A new profile: Electron creates the key, the copy is saved, the reset is confirmed.
-    let mut resident = desktop
-        .command()
-        .arg(format!("--user-data-dir={}", desktop.profile().display()))
-        .arg("--hidden")
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("resident");
+    let mut resident = spawn(
+        desktop
+            .command()
+            .arg(format!("--user-data-dir={}", desktop.profile().display()))
+            .arg("--hidden")
+            .stderr(Stdio::piped()),
+    );
     desktop.click(&resident, "Quit");
     assert!(exit(&mut resident).success());
     let mut logs = String::new();
@@ -334,6 +348,27 @@ fn starts_when_the_keyring_prompt_is_dismissed() {
     desktop.start_and_quit();
     assert_eq!(desktop.exports().len(), 2);
     assert!(keyring.store().items.is_empty());
+}
+
+#[test]
+fn starts_when_the_keyring_fails() {
+    let desktop = Desktop::new();
+    let keyring = FakeSecretService::start(&desktop.address);
+    desktop.start_and_quit();
+    let profile = desktop.profile().canonicalize().expect("profile");
+    std::fs::write(profile.join("secret.key.enc"), "sealed again").expect("reset by 1.5.1");
+
+    // Reading works, but closing the session, deleting the outdated copy and saving fail.
+    keyring.store().broken = true;
+    desktop.start_and_quit();
+    // Locked, and the unlock prompt fails.
+    keyring.store().locked = true;
+    desktop.start_and_quit();
+
+    assert_eq!(desktop.exports().len(), 3);
+    let store = keyring.store();
+    assert_eq!(store.items.len(), 1);
+    assert_ne!(store.items[0].secret, copy_of(&profile));
 }
 
 #[test]
