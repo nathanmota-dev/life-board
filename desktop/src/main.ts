@@ -4,6 +4,7 @@ import { isClosingToTray, registerAppLifecycle, residentUrl, trackMainWindowClos
 import { startBackend } from "./backend"
 import type { Backend } from "./backend"
 import { applyChromiumSwitches } from "./chromium-switches"
+import { createLineChannel } from "./line-channel"
 import { registerCaptureShortcut, unregisterCaptureShortcut } from "./capture-window"
 import { registerDirectoryPicker } from "./directory-picker"
 import { isAllowedExternalLink } from "./external-links"
@@ -127,7 +128,8 @@ if (isSecretKeyExport()) {
 
     registerLocale()
     registerNotifications(icon, showMainWindow)
-    registerPomodoro(app.getPath("userData"))
+    // The resident process (MVP) owns the timer and its notification, and talks over this process's stdio.
+    registerPomodoro(backend ? backend.channel : createLineChannel(process.stdin, process.stdout), { notify: !residentUrl })
     registerStartupSettings(app.getPath("userData"))
     registerDirectoryPicker()
     registerAppLifecycle()

@@ -497,8 +497,9 @@ async fn sends_before_importing_and_never_at_the_same_time() {
     assert_eq!(count(&ctx, |sent| matches!(sent, Sent::Insert { .. })), 1);
     assert!(row(&ctx.db.db, &created.id).await.deleted_at.is_none());
 
-    // While a sync reads Google, the worker waits for it.
-    ctx.api.delay(Duration::from_millis(300));
+    // While a sync reads Google, the worker waits for it. The listing is slow enough
+    // to still be running on a loaded CI runner when the send is checked.
+    ctx.api.delay(Duration::from_millis(2_000));
     let syncing = ctx.sync.clone();
     let importing = tokio::spawn(async move { syncing.sync().await });
     while ctx.api.listings().len() < 2 {
@@ -508,6 +509,7 @@ async fn sends_before_importing_and_never_at_the_same_time() {
     let sender = ctx.sync.clone();
     let sending = tokio::spawn(async move { sender.flush().await });
     tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!importing.is_finished(), "the import ended before the send could be checked");
     assert_eq!(count(&ctx, |sent| matches!(sent, Sent::Insert { .. })), 1);
     importing.await.unwrap().unwrap();
     sending.await.unwrap().unwrap();

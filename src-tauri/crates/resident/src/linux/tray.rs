@@ -4,8 +4,9 @@ use ksni::menu::StandardItem;
 use ksni::{Icon, MenuItem, ToolTip, Tray};
 use tokio::sync::mpsc::UnboundedSender;
 
+use life_board_api::services::pomodoro::timer::{Command, Phase, State, Status, remaining_at};
+
 use super::icon;
-use super::timer::{Command, Phase, Status, Timer};
 
 const FOCUS_COLOR: [u8; 3] = [0xFF, 0x89, 0x2B];
 const BREAK_COLOR: [u8; 3] = [0x34, 0xC7, 0x59];
@@ -17,7 +18,7 @@ pub enum Action {
     Quit,
 }
 
-/// What the tray shows. It is republished over D-Bus only when this changes.
+/// What the tray shows of the shared timer. It is republished over D-Bus only when this changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     label: String,
@@ -27,8 +28,8 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(timer: &Timer, now: i64) -> Self {
-        let remaining = timer.remaining(now);
+    pub fn new(timer: &State, now: i64) -> Self {
+        let remaining = remaining_at(timer, now);
         let seconds = (remaining + 999) / 1000;
         let clock = format!("{:02}:{:02}", seconds / 60, seconds % 60);
         let phase = match timer.phase {
@@ -122,16 +123,17 @@ impl Tray for AppTray {
 mod tests {
     use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
-    use super::super::timer::Settings;
+    use life_board_api::services::pomodoro::timer::{MINUTE_MS, Settings, apply_command, create_state, empty_day};
+
     use super::*;
 
-    const MINUTE_MS: i64 = 60_000;
+    fn timer(settings: Settings) -> State {
+        create_state(settings, empty_day(0), 0)
+    }
 
     fn tray(commands: &[Command], now: i64) -> (AppTray, UnboundedReceiver<Action>) {
-        let mut timer = Timer::new(Settings::default(), 0);
-        for command in commands {
-            timer.apply(*command, 0);
-        }
+        let timer =
+            commands.iter().fold(timer(Settings::default()), |timer, command| apply_command(timer, *command, 0));
         let (actions, requests) = unbounded_channel();
         (AppTray::new(View::new(&timer, now), actions), requests)
     }
@@ -152,11 +154,10 @@ mod tests {
     #[test]
     fn names_the_breaks_and_the_tray_item() {
         let settings = Settings { breaks_enabled: true, long_break_every: 2, ..Settings::default() };
-        let mut timer = Timer::new(settings, 0);
+        let mut timer = timer(settings);
         let mut labels = Vec::new();
         for _ in 0..3 {
-            timer.apply(Command::Skip, 0);
-            timer.apply(Command::Toggle, 0);
+            timer = apply_command(apply_command(timer, Command::Skip, 0), Command::Toggle, 0);
             labels.push(View::new(&timer, 0).label);
         }
         assert_eq!(labels, ["Short break — 5 min left", "Focus — 25 min left", "Long break — 15 min left"]);
@@ -166,8 +167,7 @@ mod tests {
 
     #[test]
     fn changes_the_view_only_when_the_tray_would_look_different() {
-        let mut timer = Timer::new(Settings::default(), 0);
-        timer.apply(Command::Toggle, 0);
+        let timer = apply_command(timer(Settings::default()), Command::Toggle, 0);
         assert_eq!(View::new(&timer, 1_000), View::new(&timer, 2_000));
         assert_ne!(View::new(&timer, 1_000), View::new(&timer, 2 * MINUTE_MS));
     }

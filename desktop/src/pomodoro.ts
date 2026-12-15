@@ -1,115 +1,94 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { BrowserWindow, ipcMain, powerMonitor } from "electron"
+import { BrowserWindow, ipcMain } from "electron"
+import type { ChannelMessage, LineChannel } from "./line-channel"
 import { t } from "./locale"
 import { showNotification } from "./notifications"
-import {
-  advance,
-  applyCommand,
-  createState,
-  DEFAULT_SETTINGS,
-  emptyDay,
-  isPomodoroCommand,
-  phaseMinutes,
-  rollDay,
-  remainingAt,
-  sanitizeSettings,
-  updateSettings,
-} from "./pomodoro-timer"
-import type { PomodoroCommand, PomodoroPhase, PomodoroState } from "./pomodoro-timer"
+import type { PomodoroCommand, PomodoroCompletion, PomodoroPhase, PomodoroState } from "../../web/src/types/pomodoro"
 
-// The timer lives here rather than in a window, so it keeps counting (and
-// notifying) from the tray after the main window is closed.
+// The timer runs in the Rust API (`services/pomodoro`), so it keeps counting with no window.
+// This module is its client: it keeps the last state for synchronous reads (tray, window
+// rules), forwards commands over the control channel and relays changes to the windows.
 
-const STATE_FILE = "pomodoro.json"
+/** A request the API leaves unanswered fails after this long. */
+export const POMODORO_REQUEST_TIMEOUT_MS = 10_000
 
-export type PomodoroCompletion = { phase: PomodoroPhase; next: PomodoroPhase; sound: boolean }
+type Pending = { resolve: (state: PomodoroState) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
 
-let dataDir = ""
-let state: PomodoroState = createState(DEFAULT_SETTINGS, emptyDay(Date.now()))
-let timer: NodeJS.Timeout | undefined
+let channel: LineChannel | null = null
+let notify = true
+let state: PomodoroState | null = null
+let nextId = 1
+const pending = new Map<number, Pending>()
 const listeners = new Set<(state: PomodoroState) => void>()
+let firstState = waitForState()
 
-function load(): PomodoroState {
-  const now = Date.now()
-  try {
-    const saved = JSON.parse(readFileSync(join(dataDir, STATE_FILE), "utf8")) as Partial<PomodoroState>
-    const today = saved.today
-    const validToday =
-      today && Number.isInteger(today.sessions) && Number.isInteger(today.focusMinutes) && typeof today.day === "string"
-    const cycle = typeof saved.cycle === "number" && Number.isInteger(saved.cycle) && saved.cycle >= 0 ? saved.cycle : 0
-    const base = rollDay(createState(sanitizeSettings(saved.settings), validToday ? today : emptyDay(now), cycle), now)
-    try {
-      const path = join(dataDir, "pomodoro-update.json")
-      const snapshot = JSON.parse(readFileSync(path, "utf8")) as PomodoroState
-      rmSync(path, { force: true })
-      if (["running", "paused"].includes(snapshot.status) && ["focus", "shortBreak", "longBreak"].includes(snapshot.phase)
-        && Number.isFinite(snapshot.remainingMs) && snapshot.remainingMs >= 0 && snapshot.remainingMs <= 180 * 60_000
-        && Number.isFinite(snapshot.durationMs) && snapshot.durationMs > 0 && snapshot.durationMs <= 180 * 60_000) {
-        return { ...base, phase: snapshot.phase, status: snapshot.status, durationMs: snapshot.durationMs,
-          remainingMs: snapshot.remainingMs, endsAt: snapshot.status === "running" ? now + snapshot.remainingMs : null }
-      }
-    } catch { /* Ordinary launches start idle; only an explicit update writes a snapshot. */ }
-    return base
-  } catch {
-    return createState(DEFAULT_SETTINGS, emptyDay(now))
-  }
+function waitForState() {
+  let resolve!: (state: PomodoroState) => void
+  let reject!: (error: Error) => void
+  const promise = new Promise<PomodoroState>((onState, onError) => { resolve = onState; reject = onError })
+  promise.catch(() => {})
+  return { promise, resolve, reject }
 }
 
-// Only preferences and today's stats persist; a running timer starts over as idle after a restart.
-function save() {
-  try {
-    writeFileSync(join(dataDir, STATE_FILE), JSON.stringify({ settings: state.settings, today: state.today, cycle: state.cycle }))
-  } catch (error) {
-    console.error("Não foi possível salvar o pomodoro:", error)
-  }
+function request(message: Record<string, unknown>): Promise<PomodoroState> {
+  const target = channel
+  if (!target) return Promise.reject(new Error("O pomodoro não está disponível."))
+  const id = nextId++
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => settle(id, { error: "O pomodoro não respondeu a tempo." }), POMODORO_REQUEST_TIMEOUT_MS)
+    pending.set(id, { resolve, reject, timer })
+    target.send({ ...message, id })
+  })
 }
 
-function schedule() {
-  clearTimeout(timer)
-  if (state.status !== "running" || state.endsAt === null) return
-  timer = setTimeout(complete, Math.max(0, state.endsAt - Date.now()))
+function settle(id: unknown, reply: Record<string, unknown>) {
+  const entry = typeof id === "number" ? pending.get(id) : undefined
+  if (!entry) return
+  pending.delete(id as number)
+  clearTimeout(entry.timer)
+  if (reply.state && !reply.error) entry.resolve(reply.state as PomodoroState)
+  else entry.reject(new Error(typeof reply.error === "string" ? reply.error : "O pomodoro recusou o pedido."))
 }
 
-function commit(next: PomodoroState, completion?: PomodoroCompletion) {
+function update(next: PomodoroState) {
   state = next
-  save()
-  schedule()
-  for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send("pomodoro:state", state)
-    if (completion) window.webContents.send("pomodoro:completed", completion)
-  }
-  for (const listener of listeners) listener(state)
+  firstState.resolve(next)
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send("pomodoro:state", next)
+  for (const listener of listeners) listener(next)
 }
 
 function completionMessage(finished: PomodoroPhase, next: PomodoroState) {
-  const minutes = phaseMinutes(next.phase, next.settings)
+  const minutes = Math.round(next.durationMs / 60_000)
   const autoStarted = next.status === "running" ? ` ${t("notify.autoStarted")}` : ""
   if (finished !== "focus") return { title: t("notify.breakDone"), body: t("notify.backToFocus", { minutes }) + autoStarted }
   const body = next.phase === "focus" ? t("notify.noBreak") : t("notify.takeBreak", { minutes, phase: t(`phase.${next.phase}`).toLowerCase() })
   return { title: t("notify.focusDone"), body: body + autoStarted }
 }
 
-function complete() {
-  // Timers can fire late or early around system sleep; trust the wall clock.
-  if (state.status !== "running" || state.endsAt === null) return
-  if (state.endsAt > Date.now()) return schedule()
-
-  const finished = state.phase
-  const next = advance(state, Date.now(), true)
-  commit(next, { phase: finished, next: next.phase, sound: next.settings.sound })
-  showNotification({ ...completionMessage(finished, next), route: "/pomodoro" })
+// The API sends the new state right before the completion, so `state` is already the next phase.
+function complete({ phase, next, sound }: PomodoroCompletion) {
+  for (const window of BrowserWindow.getAllWindows()) window.webContents.send("pomodoro:completed", { phase, next, sound })
+  if (notify && state) showNotification({ ...completionMessage(phase, state), route: "/pomodoro" })
 }
 
+function receive(message: ChannelMessage) {
+  if (message.type === "pomodoro-reply") settle(message.id, message)
+  else if (message.type === "pomodoro-state" && message.state) update(message.state as PomodoroState)
+  else if (message.type === "pomodoro-completed") complete(message as unknown as PomodoroCompletion)
+}
+
+function close() {
+  channel = null
+  for (const id of [...pending.keys()]) settle(id, { error: "O backend encerrou." })
+  firstState.reject(new Error("O backend encerrou."))
+}
+
+/** The last state the API sent; `null` until the first one arrives. */
 export function getPomodoroState() {
-  const rolled = rollDay(state, Date.now())
-  if (rolled !== state) commit(rolled)
   return state
 }
 
 export function dispatchPomodoro(command: PomodoroCommand) {
-  commit(applyCommand(rollDay(state, Date.now()), command, Date.now()))
-  return state
+  return request({ type: "pomodoro-dispatch", command })
 }
 
 export function onPomodoroChange(listener: (state: PomodoroState) => void) {
@@ -118,32 +97,29 @@ export function onPomodoroChange(listener: (state: PomodoroState) => void) {
 
 /** True while a session is running or paused, so closing the window shouldn't quit the app. */
 export function isPomodoroActive() {
-  return state.status !== "idle"
+  return state !== null && state.status !== "idle"
 }
 
-/** Fail the update restart if the active timer cannot be preserved. */
-export function preservePomodoroForUpdate() {
-  save()
-  writeFileSync(join(dataDir, "pomodoro-update.json"), JSON.stringify({ ...state, remainingMs: remainingAt(state, Date.now()) }), { mode: 0o600 })
+/** Rejects when the API cannot write the snapshot, so the update doesn't restart without it. */
+export async function preservePomodoroForUpdate() {
+  await request({ type: "pomodoro-preserve-update" })
 }
 
 /** A failed native handoff must not resume an obsolete timer on an ordinary launch. */
-export function cancelPomodoroUpdate() {
-  rmSync(join(dataDir, "pomodoro-update.json"), { force: true })
+export async function cancelPomodoroUpdate() {
+  await request({ type: "pomodoro-cancel-update" })
 }
 
-export function registerPomodoro(directory: string) {
-  dataDir = directory
-  state = load()
-  schedule()
+/** `notify` is off when the resident process shows the notification itself. */
+export function registerPomodoro(source: LineChannel, options: { notify: boolean }) {
+  channel = source
+  notify = options.notify
+  state = null
+  firstState = waitForState()
+  source.onMessage(receive)
+  source.onClose(close)
 
-  ipcMain.handle("pomodoro:get-state", () => getPomodoroState())
-  ipcMain.handle("pomodoro:dispatch", (_event, command: unknown) =>
-    isPomodoroCommand(command) ? dispatchPomodoro(command) : state,
-  )
-  ipcMain.handle("pomodoro:update-settings", (_event, patch: unknown) => {
-    commit(updateSettings(state, patch))
-    return state
-  })
-  powerMonitor.on("resume", complete)
+  ipcMain.handle("pomodoro:get-state", () => state ?? firstState.promise)
+  ipcMain.handle("pomodoro:dispatch", (_event, command: unknown) => request({ type: "pomodoro-dispatch", command }))
+  ipcMain.handle("pomodoro:update-settings", (_event, patch: unknown) => request({ type: "pomodoro-update-settings", patch }))
 }

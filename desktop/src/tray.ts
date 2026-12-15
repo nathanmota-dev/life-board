@@ -1,8 +1,7 @@
 import { app, Menu, Tray } from "electron"
 import { onLanguageChange, t } from "./locale"
 import { dispatchPomodoro, getPomodoroState, onPomodoroChange } from "./pomodoro"
-import { remainingAt } from "./pomodoro-timer"
-import type { PomodoroState } from "./pomodoro-timer"
+import type { PomodoroCommand, PomodoroState } from "../../web/src/types/pomodoro"
 import { trayHostOnBus, waitForTrayHost } from "./tray-host"
 import { appTrayIcon, ringIcon } from "./tray-icon"
 
@@ -19,6 +18,14 @@ let ticker: NodeJS.Timeout | undefined
 let iconKey = ""
 let menuKey = ""
 let toolTip = ""
+
+function remainingAt(state: PomodoroState, now: number) {
+  return state.status === "running" && state.endsAt !== null ? Math.max(0, state.endsAt - now) : state.remainingMs
+}
+
+function send(command: PomodoroCommand) {
+  dispatchPomodoro(command).catch((error: unknown) => console.error("O pomodoro não respondeu:", error))
+}
 
 function formatTime(ms: number) {
   const total = Math.ceil(ms / 1000)
@@ -68,9 +75,9 @@ function updateMenu(state: PomodoroState, remaining: number, openRoute: (route?:
     Menu.buildFromTemplate([
       { label: status, enabled: false },
       { type: "separator" },
-      { label: toggleLabel, click: () => dispatchPomodoro({ type: "toggle" }) },
-      { label: t("tray.skip"), click: () => dispatchPomodoro({ type: "skip" }) },
-      { label: t("tray.reset"), enabled: state.status !== "idle", click: () => dispatchPomodoro({ type: "reset" }) },
+      { label: toggleLabel, click: () => send({ type: "toggle" }) },
+      { label: t("tray.skip"), click: () => send({ type: "skip" }) },
+      { label: t("tray.reset"), enabled: state.status !== "idle", click: () => send({ type: "reset" }) },
       { type: "separator" },
       { label: t("tray.openPomodoro"), click: () => openRoute("/pomodoro") },
       { label: t("tray.open"), click: () => openRoute() },
@@ -86,6 +93,7 @@ export async function createTray(iconPath: string, openRoute: (route?: string) =
 
   const render = () => {
     const state = getPomodoroState()
+    if (!state) return // The menu and icon appear with the API's first state.
     const remaining = remainingAt(state, Date.now())
     updateToolTip(state.status === "idle" ? "Life Board" : statusLabel(state, remaining, process.platform === "linux"))
     updateIcon(state, remaining, iconPath)
@@ -115,7 +123,8 @@ export async function createTray(iconPath: string, openRoute: (route?: string) =
     toolTip = ""
     render()
   })
-  sync(getPomodoroState())
+  const current = getPomodoroState()
+  if (current) sync(current)
 
   if (hostOnBus === false && await waitForTrayHost()) {
     build()

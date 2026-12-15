@@ -73,6 +73,18 @@ describe("Linux updater regressions", () => {
     expect(lifecycle.restart).toHaveBeenCalledOnce()
   })
 
+  it.each(["deb", "AppImage"] as const)("does not restart a %s update when the timer cannot be kept", async (format) => {
+    const installed = join(directory, "life-board.AppImage")
+    writeFileSync(installed, "old app", { mode: 0o755 })
+    vi.stubEnv("APPIMAGE", installed)
+    const { driver } = create(format)
+    await driver.check()
+    await driver.download("1.1.0", vi.fn())
+    lifecycle.prepare.mockRejectedValueOnce(Object.assign(new Error("storage"), { kind: "storage" }))
+    await expect(driver.install()).rejects.toMatchObject({ kind: "storage" })
+    expect(lifecycle.restart).not.toHaveBeenCalled()
+  })
+
   it("does not elevate after the downloaded DEB is corrupted", async () => {
     const { driver, artifact } = create("deb")
     await driver.check()

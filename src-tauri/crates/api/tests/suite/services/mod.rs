@@ -17,6 +17,8 @@ mod habits;
 mod links;
 mod mood;
 mod pages;
+mod pomodoro_service;
+mod pomodoro_timer;
 mod projects;
 mod stats;
 mod tasks;

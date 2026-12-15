@@ -13,7 +13,7 @@ app.commandLine.removeSwitch("use-mock-keychain")
 app.setAppPath(root)
 app.setPath("userData", join(process.env.LIFE_BOARD_E2E_HOME, "electron"))
 require("./clock.cjs")()
-const state = globalThis.e2e = { external: [], notifications: [], shortcuts: {}, menu: null, relaunch: [] }
+const state = globalThis.e2e = { external: [], notifications: [], shortcuts: {}, menu: null, relaunch: [], pomodoroSettled: async () => {} }
 electron.dialog.showErrorBox = (title, message) => { console.error(`${title}: ${message}`); app.exit(1) }
 const record = value => appendFileSync(process.env.LIFE_BOARD_E2E_CALLS, JSON.stringify(value) + "\n")
 shell.openExternal = async url => { state.external.push(url); record({ kind: "external", url }) }
@@ -52,7 +52,33 @@ childProcess.spawn = (file, args, options) => {
   const { CLIENT_ID, CLIENT_SECRET } = require("./google-server.cjs")
   // The sidecar's built-in OAuth client: the same synthetic one the fake Google accepts.
   const google = { LIFE_BOARD_E2E_GOOGLE_URL: googleUrl, LIFE_BOARD_E2E_GOOGLE_CLIENT_ID: CLIENT_ID, LIFE_BOARD_E2E_GOOGLE_CLIENT_SECRET: CLIENT_SECRET }
-  return spawn(join(root, "target/e2e/debug/life-board-api"), args, { ...options, env: { ...options.env, LIFE_BOARD_E2E_GITHUB_URL: githubUrl, ...google } })
+  const child = spawn(join(root, "target/e2e/debug/life-board-api"), args, { ...options, env: { ...options.env, LIFE_BOARD_E2E_GITHUB_URL: githubUrl, ...google } })
+  trackPomodoroRequests(child)
+  return child
+}
+// Commands from the tray reach the API's timer asynchronously. `advance` waits for their
+// replies, so a test never moves the clock before the API has applied a command it sent.
+const pendingRequests = new Set()
+state.pomodoroSettled = () => new Promise(resolve => {
+  const check = () => pendingRequests.size ? setTimeout(check, 10) : resolve()
+  check()
+})
+function trackPomodoroRequests(child) {
+  const ids = text => text.split("\n").flatMap(line => {
+    try { const message = JSON.parse(line); return typeof message.id === "number" ? [[message.type, message.id]] : [] } catch { return [] }
+  })
+  const write = child.stdin.write.bind(child.stdin)
+  child.stdin.write = (chunk, ...rest) => {
+    for (const [, id] of ids(String(chunk))) pendingRequests.add(id)
+    return write(chunk, ...rest)
+  }
+  let buffered = ""
+  child.stdout.on("data", chunk => {
+    const lines = (buffered + chunk).split("\n")
+    buffered = lines.pop()
+    for (const [type, id] of ids(lines.join("\n"))) if (type === "pomodoro-reply") pendingRequests.delete(id)
+  })
+  child.once("exit", () => pendingRequests.clear())
 }
 if (scenario.updates) {
   // Only the test bootstrap emulates distribution detection. All resources and

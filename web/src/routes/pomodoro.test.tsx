@@ -1,8 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { DEFAULT_SETTINGS, createState, emptyDay } from "../../../desktop/src/pomodoro-timer"
 import { PomodoroPage } from "@/routes/pomodoro"
 import { mockApi, resetApiMock } from "@/test/mock-api"
+import { pomodoroStateFixture } from "@/test/pomodoro-fixtures"
 import { renderWithProviders } from "@/test/render-with-providers"
 import type { PomodoroState } from "@/types/pomodoro"
 
@@ -37,7 +37,7 @@ afterEach(() => {
 describe("PomodoroPage", () => {
   it("shows the timer, the weather where you are and today's progress", async () => {
     stubWeather()
-    const state = createState(DEFAULT_SETTINGS, { ...emptyDay(Date.now()), sessions: 3, focusMinutes: 75 })
+    const state = pomodoroStateFixture({ today: { day: "2026-10-19", sessions: 3, focusMinutes: 75 } })
     const pomodoro = stubDesktop(state)
     renderWithProviders(<PomodoroPage />)
 
@@ -59,7 +59,7 @@ describe("PomodoroPage", () => {
 
   it("updates durations and presets in the main process", async () => {
     stubWeather()
-    const pomodoro = stubDesktop(createState(DEFAULT_SETTINGS, emptyDay(Date.now())))
+    const pomodoro = stubDesktop(pomodoroStateFixture())
     renderWithProviders(<PomodoroPage />)
 
     fireEvent.click(await screen.findByRole("button", { name: "Increase Focus" }))

@@ -53,6 +53,55 @@ autenticação chegar, basta implementar esse trait.
 
 O React recebe a URL da API com `window.desktop.getApiBaseUrl()`.
 
+## Protocolo do sidecar
+
+O Electron inicia o binário `life-board-api` e conversa com ele por linhas JSON,
+uma mensagem por linha, no stdin e no stdout (`src/server.rs`). O stderr fica só
+para os logs.
+
+1. O Electron envia `{"type":"secret-key","key":"<base64>","resetSecrets":false}`.
+2. A API migra o banco, começa a escutar e responde `{"type":"ready","url":"http://127.0.0.1:<porta>"}`,
+   seguido do primeiro `pomodoro-state`.
+3. Daí em diante, a API atende as mensagens do Pomodoro (abaixo). Uma linha
+   desconhecida ou inválida vai para o log, sem o conteúdo, e é ignorada.
+4. Quando o Electron fecha o stdin, ou sai, a API encerra.
+
+O timer do Pomodoro roda dentro da API (`src/services/pomodoro/`): `timer.rs` tem a
+máquina de estados em funções puras, e `service.rs` guarda o estado, salva os
+arquivos e conclui as fases. Os comandos **nunca** passam pela API HTTP, que não tem
+autenticação e aceita a origem `null`.
+
+| Direção | Mensagem | Campos |
+| --- | --- | --- |
+| Electron → API | `pomodoro-dispatch` | `id`, `command` (`start`, `pause`, `toggle`, `reset`, `skip`, `select-phase`) |
+| Electron → API | `pomodoro-update-settings` | `id`, `patch` (configurações parciais) |
+| Electron → API | `pomodoro-preserve-update` | `id` |
+| Electron → API | `pomodoro-cancel-update` | `id` |
+| API → Electron | `pomodoro-reply` | o mesmo `id`, e `state` ou `error` |
+| API → Electron | `pomodoro-state` | `state`, a cada mudança |
+| API → Electron | `pomodoro-completed` | `phase`, `next`, `sound`, logo depois do `pomodoro-state` da nova fase |
+
+O `state` tem o formato de `web/src/types/pomodoro.ts`. Um comando inválido não muda
+nada, mas recebe a resposta com o estado atual. As configurações são limitadas como
+antes: foco de 1 a 180 minutos, pausa curta de 1 a 60, pausa longa de 1 a 90, pausa
+longa a cada 2 a 8 sessões e meta diária de 1 a 24.
+
+Os arquivos continuam os da 1.5.1, na pasta de dados:
+
+- `pomodoro.json`: configurações, estatísticas do dia e ciclo, salvos a cada mudança.
+  Se faltar ou estiver corrompido, valem os padrões. Um timer em andamento volta
+  parado depois de um reinício normal.
+- `pomodoro-update.json`: o timer em andamento ou pausado, gravado só antes de uma
+  atualização reiniciar o app (`pomodoro-preserve-update`). A API o lê uma vez ao
+  iniciar, valida com os mesmos limites e o apaga. Se ele não puder ser gravado, a
+  atualização falha com `storage` e o app não reinicia.
+
+Enquanto o timer roda, a API compara o relógio real uma vez por segundo, então uma
+fase que terminou com o computador suspenso conclui logo ao acordar. Parado ou
+pausado, não há tick: a API só acorda na meia-noite local para começar as
+estatísticas de um novo dia, que também viram em qualquer comando. Com a feature
+`e2e`, o relógio segue o da suíte Playwright (`src/clock.rs`).
+
 ## Chave dos segredos no processo residente
 
 O processo residente (`src-tauri/crates/resident`, só no Linux e só no pacote de
