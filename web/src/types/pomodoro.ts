@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 
-// Mirrors desktop/src/pomodoro-timer.ts; the main process owns the timer and broadcasts this state.
+// Mirrors src-tauri/crates/api/src/services/pomodoro/timer.rs; the API owns the timer and
+// Electron's main process relays this state to the windows.
 
 export type PomodoroPhase = "focus" | "shortBreak" | "longBreak"
 export type PomodoroStatus = "idle" | "running" | "paused"
@@ -106,7 +107,7 @@ export type MacWindowProps = {
 
 export type StatusBarProps = {
   now: Date
-  location?: import("@/types/weather").GeoLocation
-  weather?: import("@/types/weather").Weather
+  location?: import("./weather").GeoLocation
+  weather?: import("./weather").Weather
   pomodoro: PomodoroController | null
 }

@@ -2,31 +2,33 @@ mod icon;
 mod instance;
 mod notification;
 mod profile;
-mod timer;
 mod tray;
 
 use std::error::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use ksni::TrayMethods;
 use life_board_api::server::{ServerOptions, start_server};
-use tokio::io::AsyncReadExt;
+use life_board_api::services::pomodoro::timer::Status;
+use life_board_api::services::pomodoro::{Event, PomodoroService, protocol};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use self::profile::Args;
-use self::timer::{Status, Timer};
 use self::tray::{Action, AppTray, View};
 
 const WINDOW_BINARY: &str = "life-board-window";
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() as i64)
+    life_board_api::clock::now().timestamp_millis()
 }
 
 pub fn main() -> ExitCode {
@@ -59,13 +61,17 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     tracing::info!("api ready in {} ms at {}", started.elapsed().as_millis(), server.url);
 
     let (actions, mut requests) = unbounded_channel();
-    let mut timer = Timer::load(&profile);
+    // The API's timer: the same files and behavior as the Electron shell.
+    let pomodoro = server.pomodoro.clone();
+    let mut events = pomodoro.subscribe();
+    let mut timer = pomodoro.state();
     let mut view = View::new(&timer, now_ms());
     // The tray host may only show up after login; ksni registers again when it does.
     let tray = AppTray::new(view.clone(), actions.clone()).assume_sni_available(true).spawn().await?;
     tracing::info!("tray ready in {} ms", started.elapsed().as_millis());
 
-    let mut window = Window { url: server.url.clone(), profile, args: args.rest, child: None };
+    let mut window =
+        Window { url: server.url.clone(), profile, args: args.rest, child: None, pomodoro: pomodoro.clone() };
     if !args.hidden {
         window.open(None);
     }
@@ -77,15 +83,23 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
         tokio::select! {
             request = requests.recv() => match request {
                 Some(Action::Open { activation_token }) => window.open(activation_token),
-                Some(Action::Timer(command)) => timer.apply(command, now_ms()),
+                Some(Action::Timer(command)) => {
+                    if let Err(error) = pomodoro.dispatch(command).await {
+                        tracing::error!("the pomodoro did not answer: {error}");
+                    }
+                }
                 Some(Action::Quit) | None => break,
             },
-            // Compares the wall clock, so a phase that ended during a suspend completes on wake.
-            () = tokio::time::sleep(Duration::from_secs(1)), if timer.status == Status::Running => {
-                if let Some(finished) = timer.complete(now_ms()) {
-                    tokio::spawn(notification::phase_done(zbus::Connection::session(), finished));
+            event = events.recv() => match event {
+                Ok(Event::State(state)) => timer = state,
+                Ok(Event::Completed(completion)) => {
+                    tokio::spawn(notification::phase_done(zbus::Connection::session(), completion.phase));
                 }
-            }
+                Err(RecvError::Lagged(_)) => timer = pomodoro.state(),
+                Err(RecvError::Closed) => break,
+            },
+            // Redraws the time left; the service completes the phase.
+            () = tokio::time::sleep(Duration::from_secs(1)), if timer.status == Status::Running => {}
             _ = terminate.recv() => break,
             _ = interrupt.recv() => break,
         }
@@ -101,6 +115,16 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     server.close().await;
     let _ = std::fs::remove_file(socket);
     Ok(())
+}
+
+/// The window controls the timer with the sidecar's pomodoro messages over its stdin and
+/// stdout. Anything else it prints passes through to this process's stdout.
+fn serve_window(child: &mut Child, pomodoro: PomodoroService) {
+    let (Some(stdout), Some(mut stdin)) = (child.stdout.take(), child.stdin.take()) else { return };
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(stdout).lines();
+        protocol::serve(&mut lines, &mut stdin, &pomodoro, std::future::pending(), |line| println!("{line}")).await;
+    });
 }
 
 /// Each connection that says `open` opens the window.
@@ -119,6 +143,7 @@ struct Window {
     profile: PathBuf,
     args: Vec<OsString>,
     child: Option<Child>,
+    pomodoro: PomodoroService,
 }
 
 impl Window {
@@ -128,6 +153,7 @@ impl Window {
             Ok(child) => child,
             Err(error) => return tracing::error!("opening the window failed: {error}"),
         };
+        serve_window(&mut child, self.pomodoro.clone());
         let running = self.child.as_mut().is_some_and(|child| matches!(child.try_wait(), Ok(None)));
         if running {
             tokio::spawn(async move { child.wait().await });
@@ -142,7 +168,9 @@ impl Window {
             .args(&self.args)
             .arg(format!("--user-data-dir={}", self.profile.display()))
             .env("LIFE_BOARD_RESIDENT_URL", &self.url)
-            .env_remove("APPIMAGE"); // Keeps the updater off.
+            .env_remove("APPIMAGE") // Keeps the updater off.
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
         if let Some(token) = activation_token {
             command.env("XDG_ACTIVATION_TOKEN", token);
         }

@@ -12,7 +12,11 @@ Os caminhos abaixo são relativos à raiz do repositório.
 - `desktop/src/preload.ts`: APIs disponibilizadas para o React via `contextBridge`.
 - `desktop/src/backend.ts`: inicia o binário `life-board-api`, que sobe a API
   numa porta livre em `127.0.0.1`, avisa o processo principal com uma linha no
-  stdout e encerra quando o app fecha o stdin.
+  stdout e encerra quando o app fecha o stdin. As linhas seguintes, nos dois
+  sentidos, controlam o Pomodoro (veja o [protocolo do sidecar](backend.md#protocolo-do-sidecar)).
+- `desktop/src/pomodoro.ts`: cliente do timer, que roda na API. Guarda o último
+  estado recebido para a bandeja e as regras da janela, repassa os comandos das
+  janelas e da bandeja e mostra a notificação ao fim de cada fase.
 - `src-tauri/crates/api/`: backend em Rust + SQLite (veja [Backend](backend.md)).
 - `web/src/main.tsx`: entrada React e layout compartilhado com sidebar e cabeçalho.
 - `web/src/router.ts`: TanStack Router, layout `sidebar` e rota `/dashboard`.
@@ -69,8 +73,9 @@ formulários é perdido. O app mantém uma única instância por perfil, inclusi
 quando a janela já está visível. Uma nova execução com `--hidden` não traz a
 janela à frente.
 Um pomodoro em execução ou pausado sempre mantém o app em segundo plano,
-mesmo com essa opção desativada. Nesse caso a janela é apenas ocultada, porque
-o som de conclusão é tocado pelo renderer, e reabrir reutiliza a mesma tela.
+mesmo com essa opção desativada. O timer roda na API, que continua contando sem
+janela; a janela é apenas ocultada porque o som de conclusão ainda é tocado pelo
+renderer, e reabrir reutiliza a mesma tela.
 Sem ele e com a opção desativada, fechar a janela encerra o app em todos os
 sistemas. As preferências ficam em `startup-settings.json` na pasta de dados do
 Electron.

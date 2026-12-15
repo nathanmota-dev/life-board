@@ -8,7 +8,7 @@ export const POMODORO_PRESETS: PomodoroPreset[] = [
   { id: "deep", focusMinutes: 90, shortBreakMinutes: 20, longBreakMinutes: 30 },
 ]
 
-/** Same ranges the main process clamps to (desktop/src/pomodoro-timer.ts). */
+/** Same ranges the API clamps to (src-tauri/crates/api/src/services/pomodoro/timer.rs). */
 export const SETTING_LIMITS: Record<NumericPomodoroSetting, [number, number]> = {
   focusMinutes: [1, 180],
   shortBreakMinutes: [1, 60],

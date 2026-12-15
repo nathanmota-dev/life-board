@@ -25,6 +25,8 @@ beforeEach(() => {
   app.isPackaged = true
   vi.stubEnv("APPIMAGE", "/stable/life-board.AppImage")
   mocks.createUpdateDriver.mockReturnValue(driver)
+  mocks.preserve.mockResolvedValue(undefined)
+  mocks.cancel.mockResolvedValue(undefined)
   driver.check.mockResolvedValue({ version: "1.1.0", notes: null, releaseDate: null, url: "https://github.com/nathanmota-dev/life-board/releases/tag/v1.1.0" })
 })
 afterEach(() => {
@@ -107,7 +109,7 @@ describe("updater main wiring", () => {
     const { registerUpdates } = await import("./register-updates")
     registerUpdates()
     const lifecycle = mocks.createUpdateDriver.mock.calls[0][2]
-    lifecycle.prepare()
+    await lifecycle.prepare()
     lifecycle.restart("/stable/life-board.AppImage")
     expect(mocks.preserve).toHaveBeenCalledOnce()
     // Electron's relauncher sets no_new_privs, which blocks the setuid fusermount the AppImage needs.
@@ -118,6 +120,25 @@ describe("updater main wiring", () => {
     expect(mocks.spawn.mock.results[0].value.unref).toHaveBeenCalledOnce()
     expect(app.quit).toHaveBeenCalledOnce()
     expect(mocks.preserve.mock.invocationCallOrder[0]).toBeLessThan(app.quit.mock.invocationCallOrder[0])
+  })
+  it("fails the update with storage when the timer snapshot cannot be written", async () => {
+    const { registerUpdates } = await import("./register-updates")
+    registerUpdates()
+    const lifecycle = mocks.createUpdateDriver.mock.calls[0][2]
+    mocks.preserve.mockRejectedValueOnce(new Error("storage: denied"))
+    await expect(lifecycle.prepare()).rejects.toMatchObject({ kind: "storage" })
+  })
+  it("drops the timer snapshot when a native handoff is cancelled, logging a failure", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const { registerUpdates } = await import("./register-updates")
+    registerUpdates()
+    const lifecycle = mocks.createUpdateDriver.mock.calls[0][2]
+    lifecycle.cancel()
+    expect(mocks.cancel).toHaveBeenCalledOnce()
+    mocks.cancel.mockRejectedValueOnce(new Error("O backend encerrou."))
+    lifecycle.cancel()
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith(expect.stringContaining("pomodoro"), expect.any(Error)))
+    error.mockRestore()
   })
   it("relaunches the deb install through Electron", async () => {
     const { registerUpdates } = await import("./register-updates")

@@ -231,6 +231,14 @@ Started by Electron (`desktop/src/backend.ts`).
   `{"type":"secret-key","key":"<base64, 32 bytes>","resetSecrets":false}`,
   never in the environment or arguments .
 - Once listening, it prints one line on stdout:
-  `{"type":"ready","url":"http://127.0.0.1:<port>"}`. Logs go to stderr.
+  `{"type":"ready","url":"http://127.0.0.1:<port>"}`, then the first
+  `{"type":"pomodoro-state","state":{…}}`. Logs go to stderr.
+- After that, stdin and stdout carry the pomodoro messages of
+  `src/services/pomodoro/protocol.rs`: `pomodoro-dispatch`,
+  `pomodoro-update-settings`, `pomodoro-preserve-update` and
+  `pomodoro-cancel-update` in, each with an `id`; `pomodoro-reply` (same `id`,
+  `state` or `error`), `pomodoro-state` and `pomodoro-completed` out. An unknown
+  or malformed line is logged without its content and ignored. The timer files
+  are `pomodoro.json` and `pomodoro-update.json` in the data directory.
 - It exits with a non-zero code when startup fails, and exits when stdin
   closes, so it never outlives the desktop shell.

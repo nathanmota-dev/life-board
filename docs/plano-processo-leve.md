@@ -2,9 +2,10 @@
 
 [← Guia da documentação](guide.md)
 
-Status em 14/12/2026: a fase 0 passou em todos os critérios medidos
-([resultados](processo-leve-resultados.md)). Falta o teste na sessão real. As fases 1 a 6
-não começaram, e nenhum pacote normal inclui o processo residente.
+Status em 15/12/2026: a fase 0 passou em todos os critérios medidos
+([resultados](processo-leve-resultados.md)). Falta o teste na sessão real. A fase 1 foi
+feita: o timer roda na API em todos os sistemas. As fases 2 a 6 não começaram, e nenhum
+pacote normal inclui o processo residente.
 
 ## Objetivo
 
@@ -27,7 +28,8 @@ aberta e criar o processo residente no Windows e no macOS.
 
 Não. Iniciar, pausar, pular e reiniciar pela bandeja continuam funcionando com a
 janela fechada. A lógica (`desktop/src/pomodoro-timer.ts`, 170 linhas) é feita de
-funções puras, sem dependência de janela nem do Electron, e passa para Rust.
+funções puras, sem dependência de janela nem do Electron, e passou para Rust na fase 1
+(`src-tauri/crates/api/src/services/pomodoro/`).
 
 | Comportamento | Hoje | Depois |
 | --- | --- | --- |
@@ -123,16 +125,19 @@ gerado por `npm run package:linux:resident`.
 
 O atalho global pelo portal passou para a fase 4.
 
-### Fase 1: timer em Rust (2 a 3 dias)
+### Fase 1: timer em Rust (feita)
 
-- Escrever testes que fixam o comportamento do TypeScript atual e portar os mesmos
-  casos para Rust: fases, ciclo, pausa longa, virada do dia, limites e auto start.
-- Mover estado, `pomodoro.json` e `pomodoro-update.json` para o crate da API, com os
+- [x] Os casos do TypeScript (fases, ciclo, pausa longa, virada do dia, limites e auto
+  start) viraram os testes de `timer.rs`, rodados em `UTC` e `America/Sao_Paulo`.
+- [x] Estado, `pomodoro.json` e `pomodoro-update.json` ficam no crate da API, com os
   mesmos formatos.
-- O Electron passa a enviar comandos e receber estados pelo protocolo do sidecar.
+- [x] O Electron envia comandos e recebe estados pelo
+  [protocolo do sidecar](backend.md#protocolo-do-sidecar); não sobrou lógica de timer
+  em TypeScript.
+- [x] O processo residente usa o mesmo serviço e não tem timer próprio. A janela que ele
+  abre controla esse timer pelas mesmas mensagens, no stdin e no stdout dela.
 
-Pronto quando a suíte E2E do Pomodoro passar sem mudança de comportamento. Pode ser
-publicada sozinha; ainda não economiza memória.
+Pode ser publicada sozinha; ainda não economiza memória.
 
 ### Fase 2: chave dos segredos (1 a 2 dias)
 

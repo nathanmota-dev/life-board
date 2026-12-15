@@ -62,11 +62,28 @@ describe("startBackend", () => {
   it("resolves on the ready line, ignoring anything else on stdout", async () => {
     const { url } = startBackend(options)
     child.stdout.write("not json\n")
-    child.stdout.write('{"type":"other","url":"http://wrong"}\n')
+    child.stdout.write('{"type":"other","url":"http://wrong"}\n{"type":"ready","url":7}\n')
     child.stdout.write('{"type":"ready","url":"http://127.0.0.1:')
     child.stdout.write('4321"}\n')
     await expect(url).resolves.toBe("http://127.0.0.1:4321")
     expect(console.log).toHaveBeenCalledWith("[backend] API ouvindo em http://127.0.0.1:4321")
+  })
+
+  it("passes the lines after ready to the channel and reports when the process ends", async () => {
+    const { url, channel } = startBackend(options)
+    const messages: unknown[] = []
+    const closed = vi.fn()
+    channel.onMessage((message) => messages.push(message))
+    channel.onClose(closed)
+    child.stdout.write('{"type":"ready","url":"http://127.0.0.1:1"}\n{"type":"pomodoro-state","state":{}}\n')
+    await url
+    await tick()
+    expect(messages).toEqual([{ type: "ready", url: "http://127.0.0.1:1" }, { type: "pomodoro-state", state: {} }])
+    channel.send({ type: "pomodoro-dispatch", id: 1 })
+    expect(child.stdin.written).toContain('\n{"type":"pomodoro-dispatch","id":1}\n')
+    child.stdout.end()
+    await tick()
+    expect(closed).toHaveBeenCalledOnce()
   })
 
   it("rejects and logs when the process exits before it is ready", async () => {

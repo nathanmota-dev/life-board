@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   registerLocale: vi.fn(), registerNotifications: vi.fn(), registerPomodoro: vi.fn(),
   registerStartupSettings: vi.fn(), registerCaptureShortcut: vi.fn(), unregisterCaptureShortcut: vi.fn(),
   registerUpdates: vi.fn(), registerDirectoryPicker: vi.fn(), registerGpuRelease: vi.fn(),
-  createTray: vi.fn(), loadWindowState: vi.fn(), applyChromiumSwitches: vi.fn(),
+  createTray: vi.fn(), loadWindowState: vi.fn(), applyChromiumSwitches: vi.fn(), createLineChannel: vi.fn(),
 }))
 
 class MockWindow extends EventEmitter {
@@ -29,7 +29,7 @@ const createWindow = vi.fn(function () {
   windows.push(window)
   return window
 })
-const backend = { url: Promise.resolve("http://127.0.0.1:1234"), stop: vi.fn() }
+const backend = { url: Promise.resolve("http://127.0.0.1:1234"), stop: vi.fn(), channel: { name: "sidecar" } }
 const app = Object.assign(new EventEmitter(), {
   requestSingleInstanceLock: mocks.requestSingleInstanceLock,
   whenReady: mocks.whenReady, quit: mocks.quit,
@@ -44,6 +44,7 @@ vi.mock("electron", () => ({
   shell: { openExternal: vi.fn() },
 }))
 vi.mock("./backend", () => ({ startBackend: mocks.startBackend }))
+vi.mock("./line-channel", () => ({ createLineChannel: mocks.createLineChannel }))
 vi.mock("./chromium-switches", () => ({ applyChromiumSwitches: mocks.applyChromiumSwitches }))
 vi.mock("../resources/icon.png?asset", () => ({ default: "/icon.png" }))
 vi.mock("./capture-window", () => ({
@@ -106,6 +107,13 @@ describe("single-instance startup", () => {
     expect(mocks.applyChromiumSwitches).toHaveBeenCalledOnce()
     expect(mocks.applyChromiumSwitches.mock.invocationCallOrder[0])
       .toBeLessThan(mocks.whenReady.mock.invocationCallOrder[0])
+  })
+
+  it("drives the pomodoro of the API it started, and notifies on completion", async () => {
+    await import("./main")
+    await ready()
+    expect(mocks.registerPomodoro).toHaveBeenCalledExactlyOnceWith(backend.channel, { notify: true })
+    expect(mocks.createLineChannel).not.toHaveBeenCalled()
   })
 
   it("releases the GPU process in the tray once the app is ready", async () => {
@@ -360,6 +368,9 @@ describe("window of the resident process", () => {
     for (const owned of [
       mocks.openSecretKey, mocks.startBackend, mocks.createTray, mocks.registerCaptureShortcut, mocks.registerGpuRelease,
     ]) expect(owned).not.toHaveBeenCalled()
+    // The resident process owns the timer and its notification; this process only relays them.
+    expect(mocks.createLineChannel).toHaveBeenCalledExactlyOnceWith(process.stdin, process.stdout)
+    expect(mocks.registerPomodoro).toHaveBeenCalledExactlyOnceWith(mocks.createLineChannel.mock.results[0].value, { notify: false })
   })
 })
 

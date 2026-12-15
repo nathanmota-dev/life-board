@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { PomodoroState } from "./pomodoro-timer"
+import type { PomodoroState } from "../../web/src/types/pomodoro"
 
 const mocks = vi.hoisted(() => ({
   state: null as unknown as PomodoroState,
@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   setToolTip: vi.fn(),
   setContextMenu: vi.fn(),
   setImage: vi.fn(),
+  dispatch: vi.fn(),
   trayHostOnBus: vi.fn(),
   waitForTrayHost: vi.fn(),
   created: vi.fn(),
@@ -31,7 +32,7 @@ vi.mock("./locale", () => ({
 vi.mock("./pomodoro", () => ({
   getPomodoroState: () => mocks.state,
   onPomodoroChange: (listener: (state: PomodoroState) => void) => mocks.listeners.push(listener),
-  dispatchPomodoro: vi.fn(),
+  dispatchPomodoro: mocks.dispatch,
 }))
 vi.mock("./tray-host", () => ({ trayHostOnBus: mocks.trayHostOnBus, waitForTrayHost: mocks.waitForTrayHost }))
 vi.mock("./tray-icon", () => ({ appTrayIcon: () => "app-icon", ringIcon: () => "ring-icon" }))
@@ -54,6 +55,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.useFakeTimers({ now })
   mocks.listeners.length = 0
+  mocks.dispatch.mockResolvedValue(null)
   mocks.trayHostOnBus.mockResolvedValue(true)
   mocks.waitForTrayHost.mockResolvedValue(false)
 })
@@ -84,6 +86,36 @@ describe("tray during a running pomodoro", () => {
     expect(mocks.setToolTip).toHaveBeenCalledTimes(4)
     expect(mocks.setToolTip).toHaveBeenLastCalledWith(expect.stringContaining('"time":"14:57"'))
     expect(mocks.setContextMenu).toHaveBeenCalledOnce()
+  })
+})
+
+describe("tray and the API's timer", () => {
+  type Item = { label: string; click?: () => void }
+  const menu = () => mocks.setContextMenu.mock.lastCall?.[0] as Item[]
+  const click = (label: string) => menu().find((item) => item.label === label)?.click?.()
+
+  it("waits for the first state before drawing the timer", async () => {
+    vi.stubGlobal("process", { ...process, platform: "linux" })
+    const { createTray } = await import("./tray")
+    mocks.state = null as unknown as typeof mocks.state
+    await createTray("/icon.png", vi.fn())
+    expect(mocks.setContextMenu).not.toHaveBeenCalled()
+    mocks.state = running()
+    for (const listener of mocks.listeners) listener(mocks.state)
+    expect(mocks.setContextMenu).toHaveBeenCalledOnce()
+  })
+
+  it("sends the menu's commands and logs one the API doesn't answer", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    await start("linux")
+    click("tray.pause")
+    click("tray.skip")
+    click("tray.reset")
+    expect(mocks.dispatch.mock.calls).toEqual([[{ type: "toggle" }], [{ type: "skip" }], [{ type: "reset" }]])
+    mocks.dispatch.mockRejectedValueOnce(new Error("O backend encerrou."))
+    click("tray.pause")
+    await vi.waitFor(() => expect(error).toHaveBeenCalledWith("O pomodoro não respondeu:", expect.any(Error)))
+    error.mockRestore()
   })
 })
 

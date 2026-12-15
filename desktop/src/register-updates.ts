@@ -43,12 +43,15 @@ function relaunchAppImage(executable: string, args: string[]) {
 export function registerUpdates() {
   const format = installedFormat()
   const driver = format ? createUpdateDriver(format, app.getVersion(), {
-    prepare() {
-      try { preservePomodoroForUpdate() } catch { throw new UpdateFailure("storage") }
+    async prepare() {
+      try { await preservePomodoroForUpdate() } catch { throw new UpdateFailure("storage") }
       // Squirrel closes windows before before-quit; permit that native sequence.
       prepareUpdateQuit()
     },
-    cancel() { cancelUpdateQuit(); cancelPomodoroUpdate() },
+    cancel() {
+      cancelUpdateQuit()
+      cancelPomodoroUpdate().catch((error: unknown) => console.error("Não foi possível descartar o pomodoro da atualização:", error))
+    },
     restart(executable) {
       const args = process.argv.slice(1).filter((arg) => arg !== "--hidden")
       if (executable) relaunchAppImage(executable, args)

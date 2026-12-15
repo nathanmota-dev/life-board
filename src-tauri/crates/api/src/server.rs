@@ -12,6 +12,7 @@ use crate::db::Db;
 use crate::services::crypto::CryptoService;
 use crate::services::google_auth_client::GoogleCredentials;
 use crate::services::google_calendar::{FIRST_SYNC_DELAY, SYNC_INTERVAL, SyncScheduler};
+use crate::services::pomodoro::{PomodoroService, protocol};
 use crate::state::{AppOptions, AppState};
 
 /// `ServerOptions`. Migrations are embedded, so there is no folder to pass.
@@ -61,6 +62,8 @@ pub struct RunningServer {
     pub port: u16,
     /// `http://<host>:<port>`.
     pub url: String,
+    /// The pomodoro timer, which keeps `pomodoro.json` in the data directory.
+    pub pomodoro: PomodoroService,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
     db: Option<Db>,
@@ -70,6 +73,7 @@ pub struct RunningServer {
 impl RunningServer {
     /// Stops accepting connections, waits for the server and closes the database (`app.close()`).
     pub async fn close(mut self) {
+        self.pomodoro.stop();
         if let Some(scheduler) = self.scheduler.take() {
             scheduler.stop();
         }
@@ -109,6 +113,7 @@ pub async fn start_server(options: ServerOptions) -> Result<RunningServer, Start
         .await?;
     }
     let crypto = CryptoService::new(&secret_key)?;
+    let pomodoro = PomodoroService::start(data_dir.clone());
     // Listen first: the Google OAuth redirect goes back to this address.
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
     let addr = listener.local_addr()?;
@@ -138,6 +143,7 @@ pub async fn start_server(options: ServerOptions) -> Result<RunningServer, Start
         addr,
         port: addr.port(),
         url,
+        pomodoro,
         shutdown: Some(shutdown),
         task: Some(task),
         db: Some(db),
@@ -196,7 +202,8 @@ impl SidecarEnv {
 }
 
 /// The binary: reads [`SidecarEnv`] and one [`SecretKeyMessage`] line, starts the
-/// server, prints [`ReadyMessage`], logs to stderr, and exits when stdin closes.
+/// server, prints [`ReadyMessage`] and the first `pomodoro-state`, then serves the pomodoro
+/// messages of [`protocol`]. It logs to stderr and exits when stdin closes.
 /// Returns the process exit code (non-zero when startup fails).
 pub async fn run_sidecar() -> u8 {
     let _ = tracing_subscriber::fmt().with_writer(std::io::stderr).with_ansi(false).try_init();
@@ -211,21 +218,17 @@ pub async fn run_sidecar() -> u8 {
     tracing::info!("listening on {}", server.url);
 
     // The desktop shell owns the process: when it closes stdin (or goes away), stop.
-    loop {
-        tokio::select! {
-            line = stdin.next_line() => match line {
-                Ok(Some(_)) => continue,
-                Ok(None) => break,
-                Err(error) => {
-                    tracing::warn!(%error, "stdin failed");
-                    break;
-                }
-            },
-            _ = shutdown_signal() => break,
-        }
-    }
+    let mut stdout = tokio::io::stdout();
+    protocol::serve(&mut stdin, &mut stdout, &server.pomodoro, shutdown_signal(), ignore_line).await;
     server.close().await;
     0
+}
+
+/// An unknown or malformed line is logged, without its content, and ignored.
+fn ignore_line(line: &str) {
+    if !line.trim().is_empty() {
+        tracing::warn!("ignored an unknown sidecar message ({} bytes)", line.len());
+    }
 }
 
 async fn start_sidecar<R: AsyncBufRead + Unpin>(stdin: &mut Lines<R>) -> Result<RunningServer, String> {
