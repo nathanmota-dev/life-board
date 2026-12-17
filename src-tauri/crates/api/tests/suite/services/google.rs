@@ -1,11 +1,15 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::TimeDelta;
+use life_board_api::error::ApiResult;
 use life_board_api::services::google::{GoogleService, GoogleTokenError};
 use life_board_api::services::google_auth_client::{CALENDAR_SCOPE, GoogleAuthError, GoogleCredentials};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 use crate::common::google::{
     CLIENT_ID, CLIENT_SECRET, EMAIL, FakeGoogle, REDIRECT_URI, REFRESH_TOKEN, SERVER_URL, TestClock, credentials,
@@ -38,6 +42,14 @@ impl Ctx {
         let state = self.start().await;
         assert_eq!(self.service.finish_connect("code-1", Some(&state)).await.unwrap(), EMAIL);
         self
+    }
+
+    async fn pause_callback(&self, state: &str) -> (JoinHandle<ApiResult<String>>, oneshot::Sender<()>) {
+        let (entered, release) = self.fake.hold_exchange();
+        let (service, state) = (self.service.clone(), state.to_owned());
+        let callback = tokio::spawn(async move { service.finish_connect("code-1", Some(&state)).await });
+        tokio::time::timeout(Duration::from_secs(5), entered).await.unwrap().unwrap();
+        (callback, release)
     }
 
     /// The same profile, opened by a build without an OAuth client.
@@ -135,6 +147,88 @@ async fn stores_a_sealed_refresh_token_and_the_email_after_a_valid_callback() {
 }
 
 #[tokio::test]
+async fn keeps_login_pending_until_the_account_is_saved() {
+    let ctx = setup().await;
+    let state = ctx.start().await;
+    let (callback, release) = ctx.pause_callback(&state).await;
+
+    let status = ctx.service.status().await.unwrap();
+    assert!(status.pending && !status.connected, "status during exchange: {status:?}");
+
+    ctx.clock.advance(TimeDelta::minutes(10));
+    assert!(ctx.service.status().await.unwrap().pending);
+    release.send(()).unwrap();
+    assert_eq!(callback.await.unwrap().unwrap(), EMAIL);
+    let status = ctx.service.status().await.unwrap();
+    assert!(status.connected && !status.pending);
+    assert_eq!(status.email.as_deref(), Some(EMAIL));
+}
+
+#[tokio::test]
+async fn refuses_repeated_callbacks_during_the_exchange() {
+    let ctx = setup().await;
+    let state = ctx.start().await;
+    let (callback, release) = ctx.pause_callback(&state).await;
+
+    assert_error(ctx.service.finish_connect("code-2", Some(&state)).await, 400, "no_pending_flow");
+    assert_error(ctx.service.fail_connect(Some(&state)).await, 400, "no_pending_flow");
+    assert!(ctx.service.status().await.unwrap().pending);
+    assert_eq!(ctx.fake.count("exchange_code("), 1);
+
+    release.send(()).unwrap();
+    assert_eq!(callback.await.unwrap().unwrap(), EMAIL);
+}
+
+#[tokio::test]
+async fn cancel_during_the_exchange_prevents_saving_the_account() {
+    let ctx = setup().await;
+    let state = ctx.start().await;
+    let (callback, release) = ctx.pause_callback(&state).await;
+
+    ctx.service.cancel_connect().await;
+    assert!(!ctx.service.status().await.unwrap().pending);
+    release.send(()).unwrap();
+
+    assert_error(callback.await.unwrap(), 400, "no_pending_flow");
+    assert!(!ctx.service.status().await.unwrap().connected);
+    assert!(matches!(ctx.service.access_token().await, Err(GoogleTokenError::NotConnected)));
+}
+
+#[tokio::test]
+async fn a_new_login_supersedes_the_exchange_without_losing_its_own_flow() {
+    let ctx = setup().await;
+    let old = ctx.start().await;
+    let (callback, release) = ctx.pause_callback(&old).await;
+    let new = ctx.start().await;
+
+    release.send(()).unwrap();
+    assert_error(callback.await.unwrap(), 400, "no_pending_flow");
+    let status = ctx.service.status().await.unwrap();
+    assert!(status.pending && !status.connected);
+    assert_eq!(status.email, None);
+
+    assert_eq!(ctx.service.finish_connect("code-2", Some(&new)).await.unwrap(), EMAIL);
+    let status = ctx.service.status().await.unwrap();
+    assert!(status.connected && !status.pending);
+}
+
+#[tokio::test]
+async fn times_out_the_exchange_even_when_the_browser_closes() {
+    let ctx = setup().await;
+    let state = ctx.start().await;
+    let (callback, release) = ctx.pause_callback(&state).await;
+    callback.abort();
+    assert!(callback.await.unwrap_err().is_cancelled());
+
+    tokio::time::pause();
+    // The receiver disappears when the service drops the timed-out exchange.
+    let mut release = release;
+    release.closed().await;
+    let status = ctx.service.status().await.unwrap();
+    assert!(!status.pending && !status.connected);
+}
+
+#[tokio::test]
 async fn rejects_callbacks_without_a_matching_live_flow() {
     let ctx = setup().await;
     assert_error(ctx.service.finish_connect("code", Some("state")).await, 400, "no_pending_flow");
@@ -206,8 +300,30 @@ async fn maps_failed_exchanges_and_lookups() {
         arrange(&ctx.fake);
         let state = ctx.start().await;
         assert_error(ctx.service.finish_connect("code", Some(&state)).await, status, code);
-        assert!(!ctx.service.status().await.unwrap().connected);
+        let status = ctx.service.status().await.unwrap();
+        assert!(!status.pending && !status.connected);
     }
+}
+
+#[tokio::test]
+async fn clears_the_flow_when_saving_the_account_fails() {
+    let ctx = setup().await;
+    ctx.db
+        .db
+        .call(|conn| {
+            conn.execute_batch(
+                "CREATE TRIGGER reject_google_account BEFORE INSERT ON google_settings
+             BEGIN SELECT RAISE(ABORT, 'test rejected account'); END;",
+            )
+        })
+        .await
+        .unwrap();
+    let state = ctx.start().await;
+
+    assert_error(ctx.service.finish_connect("code", Some(&state)).await, 500, "internal_error");
+    let status = ctx.service.status().await.unwrap();
+    assert!(!status.pending && !status.connected);
+    assert!(matches!(ctx.service.access_token().await, Err(GoogleTokenError::NotConnected)));
 }
 
 #[tokio::test]

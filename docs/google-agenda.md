@@ -71,8 +71,11 @@ Feita uma vez, no projeto do Life Board:
    Configurações passam a mostrar a conta, sem nenhum clique no app.
 
 Se você negar o acesso, o navegador mostra uma página de erro e o app volta a
-oferecer **Conectar Google Agenda**. O login espera até 10 minutos; depois disso,
-ou se você clicar em **Cancelar**, uma resposta atrasada do Google é recusada.
+oferecer **Conectar Google Agenda**. O navegador tem até 10 minutos para responder.
+Após a aprovação, as Configurações continuam aguardando enquanto o app consulta o
+Google e salva a conta. Se as consultas ultrapassarem 30 segundos, o app volta a
+oferecer **Conectar Google Agenda**. Você pode cancelar enquanto o app aguarda o
+navegador ou o Google.
 
 ## Reconectar e desconectar
 
