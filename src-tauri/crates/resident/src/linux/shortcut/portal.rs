@@ -181,6 +181,7 @@ fn capture_binding(shortcuts: Shortcuts) -> Option<Binding> {
 }
 
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -199,5 +200,15 @@ mod tests {
         assert_eq!(capture_binding(shortcuts).and_then(|binding| binding.label).as_deref(), Some("⇧+Ctrl+Space"));
         assert_eq!(capture_binding(vec![(CAPTURE.into(), Properties::new())]), Some(Binding { label: None }));
         assert_eq!(capture_binding(vec![]), None);
+    }
+
+    #[test]
+    fn rejects_a_response_without_a_list_of_shortcuts() {
+        assert!(read_binding(Properties::new()).is_err());
+        let wrong = HashMap::from([("shortcuts".into(), OwnedValue::from(zbus::zvariant::Str::from("capture")))]);
+        assert!(read_binding(wrong).is_err());
+        let empty: Shortcuts = vec![];
+        let listed = HashMap::from([("shortcuts".into(), OwnedValue::try_from(Value::from(empty)).expect("value"))]);
+        assert_eq!(read_binding(listed).expect("a list"), None);
     }
 }

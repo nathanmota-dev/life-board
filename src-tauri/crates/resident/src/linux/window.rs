@@ -557,6 +557,39 @@ done
     }
 
     #[tokio::test]
+    async fn the_child_ends_as_capture_only_when_its_last_window_is_the_capture() {
+        let mut fixture = Fixture::new("").await;
+        fixture.start(None, None).await;
+        fixture.until("the state", "received", 1).await;
+        fixture.window.capture_closed(7); // Another window's.
+        fixture.window.capture_closed(1);
+        fixture.window.send(1, Outgoing::Quit.line()); // The user closes it.
+        let WindowEvent::Exited { generation, status } = fixture.next().await else { panic!("expected an exit") };
+        assert_eq!(fixture.window.exited(generation, &status), Some(Closed::CaptureOnly));
+    }
+
+    #[tokio::test]
+    async fn a_capture_child_that_opened_the_main_window_ends_normally() {
+        let mut fixture = Fixture::new("").await;
+        fixture.window.open_capture(None);
+        loop {
+            match fixture.next().await {
+                WindowEvent::Message { generation, message: Incoming::CaptureOpened } => {
+                    fixture.window.capture_opened(generation);
+                    break;
+                }
+                WindowEvent::Message { .. } => {}
+                WindowEvent::Exited { .. } => panic!("the window ended"),
+            }
+        }
+        fixture.window.main_window_opened(7); // Another window's.
+        fixture.window.main_window_opened(1);
+        fixture.window.send(1, Outgoing::Quit.line()); // The user closes it.
+        let WindowEvent::Exited { generation, status } = fixture.next().await else { panic!("expected an exit") };
+        assert_eq!(fixture.window.exited(generation, &status), Some(Closed::Normally));
+    }
+
+    #[tokio::test]
     async fn the_window_gets_the_timer_first() {
         let mut fixture = Fixture::new("").await;
         fixture.start(None, None).await;

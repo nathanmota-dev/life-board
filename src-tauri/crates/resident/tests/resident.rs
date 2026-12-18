@@ -935,6 +935,43 @@ fn registers_capture_from_the_tray_and_updates_the_label_without_restarting() {
     assert_eq!(portal.calls().last().map(String::as_str), Some("close"));
 }
 
+/// Makes the window send `line`, then waits for the answer to a `get-shortcut` sent after it:
+/// the resident process has handled `line` by then.
+fn window_says(desktop: &Desktop, id: u64, line: &str) {
+    let request = serde_json::json!({"type": "get-shortcut", "id": id});
+    std::fs::write(desktop.dir.path().join("shortcut-query"), format!("{line}\n{request}")).expect("query");
+    until("the window's message to be handled", || {
+        desktop
+            .received()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|reply| reply["type"] == "shortcut" && reply["id"] == id)
+            .then_some(())
+    });
+}
+
+#[test]
+fn closing_the_capture_keeps_the_app_unless_the_main_window_was_opened_from_it() {
+    // Keep in background is off, so only the main window takes the app down with it.
+    for (message, ends) in [(r#"{"type":"capture-closed"}"#, false), (r#"{"type":"main-window-opened"}"#, true)] {
+        let desktop = Desktop::new();
+        let portal = FakeShortcuts::start(&desktop.address, false, false);
+        let mut resident = wayland(&desktop, &["--hidden"]);
+        until("the portal to offer the binding", || (portal.calls().len() >= 4).then_some(()));
+        portal.activate("capture");
+        until("the capture", || desktop.received().iter().any(|line| line.contains("open-capture")).then_some(()));
+        window_says(&desktop, 1, message);
+        desktop.close_window();
+        if ends {
+            assert!(exit(&mut resident).success(), "{message}");
+        } else {
+            assert!(resident.try_wait().expect("resident status").is_none(), "{message}");
+            desktop.click(&resident, "Quit");
+            assert!(exit(&mut resident).success());
+        }
+    }
+}
+
 #[test]
 fn skips_the_dialog_for_a_binding_and_opens_capture_beside_the_main_window() {
     let desktop = Desktop::new();
