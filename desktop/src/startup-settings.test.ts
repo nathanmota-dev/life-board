@@ -71,3 +71,20 @@ describe("startup settings", () => {
     expect(keepInBackground()).toBe(false)
   })
 })
+
+describe("startup settings of the resident process", () => {
+  it("asks it for the options instead of keeping them", async () => {
+    mocks.handle.mockClear()
+    const requestStartupSettings = vi.fn((_message: Record<string, unknown>) => Promise.resolve({ startOnLogin: true, keepInBackground: false }))
+    const resident = { requestStartupSettings }
+    registerStartupSettings(directory, resident)
+    const handler = (channel: string) => mocks.handle.mock.calls.find(([name]) => name === channel)?.[1]
+    await expect(handler("app:get-startup-settings")({})).resolves.toEqual({ startOnLogin: true, keepInBackground: false })
+    await handler("app:update-startup-settings")({}, { keepInBackground: true })
+    expect(requestStartupSettings.mock.calls.map(([message]) => message)).toEqual([
+      { type: "startup-settings-get" },
+      { type: "startup-settings-update", patch: { keepInBackground: true } },
+    ])
+    expect(mocks.getStartOnLogin).not.toHaveBeenCalled()
+  })
+})

@@ -1,4 +1,5 @@
 import { app, ipcMain } from "electron"
+import type { ResidentClient } from "./resident"
 
 // Copy for what the main process shows by itself (tray, notifications). The
 // renderer reports the language picked in Settings; until then the OS locale wins.
@@ -34,6 +35,8 @@ const en = {
     "The system keyring could not decrypt the key that protects saved secrets, such as the GitHub token. Reset the key to keep using the app: tasks, habits, goals and your other data stay as they are, and only the secrets have to be entered again.",
   "secretKey.reset": "Reset key",
   "secretKey.quit": "Quit",
+  "resident.lost": "Life Board stopped",
+  "resident.lostDetail": "The background process that keeps your data and the timer ended, so this window can't go on. Open Life Board again.",
 }
 
 const pt: Record<keyof typeof en, string> = {
@@ -65,6 +68,8 @@ const pt: Record<keyof typeof en, string> = {
     "O chaveiro do sistema não decifrou a chave que protege os segredos salvos, como o token do GitHub. Redefina a chave para continuar usando o app: tarefas, hábitos, metas e seus outros dados continuam como estão, e só os segredos precisam ser informados de novo.",
   "secretKey.reset": "Redefinir chave",
   "secretKey.quit": "Sair",
+  "resident.lost": "O Life Board parou",
+  "resident.lostDetail": "O processo em segundo plano que guarda seus dados e o timer encerrou, então esta janela não pode continuar. Abra o Life Board de novo.",
 }
 
 export type MessageKey = keyof typeof en
@@ -85,10 +90,12 @@ export function onLanguageChange(listener: () => void) {
   listeners.add(listener)
 }
 
-export function registerLocale() {
+/** With a resident process, it also gets the language, so its tray and notifications use it. */
+export function registerLocale(resident: Pick<ResidentClient, "send"> | null = null) {
   ipcMain.on("app:set-language", (_event, next: unknown) => {
     if ((next !== "pt" && next !== "en") || next === language) return
     language = next
+    resident?.send({ type: "set-language", language: next })
     for (const listener of listeners) listener()
   })
 }

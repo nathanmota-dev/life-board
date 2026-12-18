@@ -17,7 +17,12 @@ Os caminhos abaixo são relativos à raiz do repositório.
 - `desktop/src/pomodoro.ts`: cliente do timer, que roda na API. Guarda o último
   estado recebido para a bandeja e as regras da janela, repassa os comandos das
   janelas e da bandeja e mostra a notificação ao fim de cada fase.
+- `desktop/src/resident.ts`: cliente do processo residente (veja
+  [Processo residente e janela](#processo-residente-e-janela)). Só existe no pacote
+  opt-in do Linux; nos demais, o Electron segue como processo principal.
 - `src-tauri/crates/api/`: backend em Rust + SQLite (veja [Backend](backend.md)).
+- `src-tauri/crates/resident/`: processo residente do Linux, com API, timer, bandeja,
+  notificações, som, regras de janela e opções de inicialização.
 - `web/src/main.tsx`: entrada React e layout compartilhado com sidebar e cabeçalho.
 - `web/src/router.ts`: TanStack Router, layout `sidebar` e rota `/dashboard`.
 - `web/src/routes/dashboard.tsx`: conteúdo da página Dashboard.
@@ -53,6 +58,77 @@ Todo caminho em disco passa por `FileStorageService::resolve`.
 Salvar escreve `<id>.md.tmp` e renomeia sobre `<id>.md`, para que uma queda não
 deixe uma página pela metade. Na inicialização, os `*.md.tmp` que sobraram são
 removidos. Excluir é permanente: a pasta, tudo dentro dela e os arquivos.
+
+## Processo residente e janela
+
+Só no pacote gerado por `npm run package:linux:resident` (`LIFE_BOARD_RESIDENT=1`): o
+executável principal é o processo residente em Rust (`life-board-app`), e o Electron vira
+`life-board-window`, que roda **apenas enquanto há uma janela aberta**. O pacote normal,
+o Windows e o macOS continuam com o Electron como processo principal. Enquanto não
+houver a fase 6 do [plano](plano-processo-leve.md), o residente recusa o perfil real e usa
+`~/.config/life-board-app-mvp` ou o `--user-data-dir` informado.
+
+| Parte | Quem cuida |
+| --- | --- |
+| API, timer do Pomodoro, bandeja (anel e menu), notificações, som | processo residente |
+| Idioma do menu e das notificações | processo residente, salvo em `resident-settings.json` |
+| Iniciar com o sistema e segundo plano | processo residente (`startup-settings.json` e o `.desktop` de autostart) |
+| Janela, diálogos, seletor de pasta | Electron |
+
+**Canal de controle.** O residente inicia o Electron como filho e os dois trocam linhas
+JSON, uma mensagem por linha, no stdin e no stdout do filho, como Electron e API já
+fazem. **Nunca pela API HTTP**: ela não tem autenticação e aceita a origem `null`, então
+uma página local poderia controlar o app. Linhas inválidas vão para o log, sem o
+conteúdo, e são ignoradas; uma linha com mais de 64 KiB é descartada sem ser
+guardada na memória. Os pedidos levam um `id` numérico.
+
+| Direção | Mensagem | Campos |
+| --- | --- | --- |
+| residente → janela | `open` | `route` e `activationToken`, opcionais |
+| residente → janela | `pomodoro-state`, `pomodoro-completed`, `pomodoro-reply` | as do [protocolo do sidecar](backend.md#protocolo-do-sidecar); em `pomodoro-completed`, `sound` é sempre `false` |
+| residente → janela | `startup-settings` | `id` e `settings`, ou `error` |
+| residente → janela | `quit` | |
+| janela → residente | `hello` | `version`, a primeira linha |
+| janela → residente | `pomodoro-dispatch` e as demais | as do protocolo do sidecar |
+| janela → residente | `set-language` | `language` (`pt` ou `en`) |
+| janela → residente | `notification-show` | `title`, `body`, `route`, `silent` |
+| janela → residente | `startup-settings-get`, `startup-settings-update` | `id`, e `patch` no segundo |
+| janela → residente | `focus-refused` | |
+| janela → residente | `quit` | encerra o app inteiro, não só a janela |
+
+O `hello` leva a versão do canal (`PROTOCOL_VERSION` em `control.rs`, igual a
+`RESIDENT_PROTOCOL_VERSION` em `resident.ts`). Uma janela de outra versão é fechada com
+um erro no log, e o residente continua. O `preload.ts` e o React mantêm o contrato
+`window.desktop`: os módulos `pomodoro.ts`, `notifications.ts`, `startup-settings.ts` e
+`locale.ts` só repassam as chamadas, pelos mesmos canais IPC.
+
+**Janelas.** Se a janela já existe, o residente envia `open`. O Electron define
+`XDG_ACTIVATION_TOKEN` com o token e traz a janela à frente; se após 1,5 s ela não tiver
+o foco (o Wayland pode recusar), envia `focus-refused` e o residente faz a segunda
+execução do Electron, que leva o token, pede o foco à primeira e encerra. Sem janela, o
+residente inicia o Electron com `--open-route=<rota>`, para a primeira tela já ser a
+certa, e o token no ambiente.
+
+**Fechar a janela.** O Electron sempre encerra. O residente continua se **Continuar em
+segundo plano** está ligado ou se há um Pomodoro em execução ou pausado; senão, encerra
+também. Se o Electron cai (sinal ou código diferente de zero), a bandeja e o timer
+seguem e **Abrir** inicia outro. **Sair** na bandeja fecha a janela primeiro, salva o
+timer e para a API. Se o residente morre, o stdin do Electron fecha: ele mostra um
+aviso e encerra, porque a API se foi.
+
+**Notificações e som.** O residente usa `org.freedesktop.Notifications`, com as rotas
+permitidas e os limites de `notifications.ts` (título 120, texto 400). O clique na
+notificação (ação `default`) abre a rota, iniciando o Electron se preciso, e repassa o
+token do sinal `ActivationToken`. O som de conclusão são as mesmas duas notas de
+`web/src/lib/chime.ts` (880 Hz e 1318,5 Hz), geradas como WAV em
+`$XDG_RUNTIME_DIR/life-board-chime.wav` e tocadas com `pw-play` ou `paplay`. Sem nenhum
+dos dois, a notificação leva o arquivo na dica `sound-file`. Com o som desligado em
+Settings, nada toca.
+
+**Inicialização.** O residente grava o mesmo `dev.nathanmota.lifeboard.desktop` do
+Electron (`$XDG_CONFIG_HOME/autostart`), apontando para o AppImage quando há
+`APPIMAGE`. Nos testes, use sempre um `XDG_CONFIG_HOME` temporário: o app instalado usa
+o mesmo arquivo.
 
 ## Inicialização e segundo plano
 

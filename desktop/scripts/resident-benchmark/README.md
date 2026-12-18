@@ -19,7 +19,8 @@ python3 $tools/copy_profile.py ~/.config/life-board-app $work/data
 $tools/session.sh $work node $PWD/$tools/measure.mjs current <atual.AppImage> $PWD/$work/data $PWD/$work
 $tools/session.sh $work node $PWD/$tools/measure.mjs mvp <mvp.AppImage> $PWD/$work/data $PWD/$work
 
-# Checagens funcionais do MVP, sobre outra cópia.
+# Checagens funcionais do processo residente (idioma do menu, clique na notificação,
+# segundo plano, janela e processo residente encerrados à força), sobre outra cópia.
 cp -r $work/data $work/check
 $tools/session.sh $work $PWD/$tools/check.sh <mvp.AppImage> $PWD/$work/check
 ```

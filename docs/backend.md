@@ -66,6 +66,9 @@ para os logs.
    desconhecida ou inválida vai para o log, sem o conteúdo, e é ignorada.
 4. Quando o Electron fecha o stdin, ou sai, a API encerra.
 
+O processo residente fala as mesmas mensagens do Pomodoro com a janela que ele abre, e
+acrescenta as do shell; veja o [canal de controle](arquitetura.md#processo-residente-e-janela).
+
 O timer do Pomodoro roda dentro da API (`src/services/pomodoro/`): `timer.rs` tem a
 máquina de estados em funções puras, e `service.rs` guarda o estado, salva os
 arquivos e conclui as fases. Os comandos **nunca** passam pela API HTTP, que não tem

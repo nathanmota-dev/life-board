@@ -5,8 +5,9 @@
 Status em 15/12/2026: a fase 0 passou em todos os critérios medidos
 ([resultados](processo-leve-resultados.md)). Falta o teste na sessão real. A fase 1 foi
 feita: o timer roda na API em todos os sistemas. A fase 2 (chave dos segredos) também
-está feita. As fases 3 a 6 não começaram, e nenhum pacote normal inclui o processo
-residente.
+está feita. A fase 3 (bandeja, notificações, som e janelas) foi implementada; faltam as
+checagens na sessão real. As fases 4 a 6 não começaram, e nenhum pacote normal inclui o
+processo residente.
 
 ## Objetivo
 
@@ -155,17 +156,26 @@ precisa da chave antes de iniciar a API. Veja [Backend](backend.md#chave-dos-seg
 - [x] Com o chaveiro bloqueado ou ausente, o Electron mostra o diálogo ou o erro de hoje.
 - [x] Remover o `mvp.key` em texto puro do MVP.
 
-### Fase 3: processo residente, bandeja e janelas (4 a 5 dias)
+### Fase 3: processo residente, bandeja e janelas (feita, falta a sessão real)
 
-- Novo binário, que usa `start_server` do crate atual como biblioteca.
-- Bandeja com o mesmo menu, anel e textos em português e inglês.
-- Notificações cujo clique abre a rota, inclusive com o Electron fechado.
-- Som de conclusão pelo processo residente.
-- Abrir, focar e encerrar o Electron, repassando o token de ativação do Wayland.
-- Regras atuais de fechamento: continua ativo com "segundo plano" ligado ou com um
-  Pomodoro ativo; caso contrário, encerra tudo.
-- Se o Electron cair, a bandeja continua e permite reabrir. Se o processo residente
-  cair, o Electron avisa e encerra.
+Detalhes em [Arquitetura](arquitetura.md#processo-residente-e-janela).
+
+- [x] Bandeja com o mesmo menu (agora com **Abrir Pomodoro**), anel, dica e textos em
+  português e inglês, com o idioma salvo em `resident-settings.json`.
+- [x] Notificações cujo clique abre a rota, inclusive com o Electron fechado, e que
+  repassam o token de ativação.
+- [x] Som de conclusão pelo processo residente, uma só vez, e não quando está desligado.
+- [x] Abrir, focar e encerrar o Electron pelo canal de controle (`open`, `quit`), com a
+  segunda execução como reserva quando o foco é recusado.
+- [x] Regras de fechamento: continua com "segundo plano" ligado ou com um Pomodoro ativo;
+  caso contrário, encerra tudo.
+- [x] Se o Electron cair, a bandeja e o timer continuam e **Abrir** o inicia de novo. Se o
+  processo residente cair, o Electron avisa e encerra.
+- [x] Opções de inicialização e o item de autostart no processo residente.
+- [ ] Foco da janela, ícone na dock, clique na notificação e som no GNOME Wayland (sessão
+  real, fora da sessão sem tela).
+- [ ] Memória sem janela até 60 MB e abertura pela bandeja com mediana de até 1,5 s, com
+  `desktop/scripts/resident-benchmark`.
 
 ### Fase 4: atalho e captura rápida (1 a 2 dias)
 

@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { ipcMain } from "electron"
 import type { StartupSettings } from "../../web/src/types/settings"
 import { getStartOnLogin, setStartOnLogin } from "./login-item"
+import type { ResidentClient } from "./resident"
 
 const STATE_FILE = "startup-settings.json"
 const DEFAULT_SETTINGS: StartupSettings = { startOnLogin: false, keepInBackground: false }
@@ -36,7 +37,15 @@ export function updateStartupSettings(patch: unknown): StartupSettings {
   return getStartupSettings()
 }
 
-export function registerStartupSettings(directory: string) {
+/** With a resident process, it keeps the options, the login item and the background rule. */
+function forwardStartupSettings(resident: Pick<ResidentClient, "requestStartupSettings">) {
+  ipcMain.handle("app:get-startup-settings", () => resident.requestStartupSettings({ type: "startup-settings-get" }))
+  ipcMain.handle("app:update-startup-settings", (_event, patch: unknown) =>
+    resident.requestStartupSettings({ type: "startup-settings-update", patch }))
+}
+
+export function registerStartupSettings(directory: string, resident: Pick<ResidentClient, "requestStartupSettings"> | null = null) {
+  if (resident) return forwardStartupSettings(resident)
   dataDir = directory
   try {
     settings = sanitizeSettings(JSON.parse(readFileSync(join(dataDir, STATE_FILE), "utf8")))

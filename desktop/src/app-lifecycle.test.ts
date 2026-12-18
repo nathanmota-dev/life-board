@@ -98,3 +98,13 @@ describe("main window lifecycle", () => {
     expect(window.hide).toHaveBeenCalledOnce()
   })
 })
+
+describe("quitting", () => {
+  it("knows when the app is on its way out", async () => {
+    const { isQuitting, registerAppLifecycle } = await import("./app-lifecycle")
+    registerAppLifecycle()
+    expect(isQuitting()).toBe(false)
+    app.emit("before-quit")
+    expect(isQuitting()).toBe(true)
+  })
+})
