@@ -7,7 +7,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { DAY, EPOCH } from "./fixtures"
 
-const require = createRequire(import.meta.url)
+const requireFromFixture = createRequire(__filename)
 
 export { expect }
 
@@ -75,7 +75,7 @@ export class ResidentWorkspace {
     copyFileSync(residentSource, this.binary)
     chmodSync(this.binary, 0o755)
 
-    const electronBin = require("electron") as string
+    const electronBin = requireFromFixture("electron") as string
     const windowScript = join(this.appDir, "life-board-window")
     writeFileSync(windowScript, '#!/bin/sh\nexec "$LIFE_BOARD_E2E_ELECTRON" "$LIFE_BOARD_E2E_LAUNCH" "$@"\n', { mode: 0o755 })
 

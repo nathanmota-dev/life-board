@@ -76,12 +76,13 @@ test("resident: capture shortcut opens quick capture with no window and saves to
   const capture = await resident.connectWindow(/#\/capture/)
   const capturePid = (await resident.status()).windowPid
   expect(capturePid).not.toBeNull()
-  await expect(capture.getByRole("textbox", { name: "Texto da captura" })).toBeVisible()
-  await capture.getByRole("textbox", { name: "Texto da captura" }).fill("Captured in resident mode")
-  await capture.keyboard.press("Enter")
-  await resident.disconnectBrowser()
+  const input = capture.getByRole("textbox", { name: "Texto da captura" })
+  await expect(input).toBeFocused()
+  await input.fill("Captured in resident mode")
+  await input.press("Enter")
   await expect.poll(() => isProcessAlive(capturePid!)).toBe(false)
   await expect.poll(async () => (await resident.status()).windowPid).toBeNull()
+  await resident.disconnectBrowser()
 
   await resident.menu("Abrir Life Board")
   await resident.connectWindow()
