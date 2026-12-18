@@ -170,7 +170,7 @@ if (residentUrl && process.argv.includes(CAPTURE_ACTIVATION_HELPER)) {
     registerStartupSettings(app.getPath("userData"), resident)
     registerDirectoryPicker()
     registerAppLifecycle()
-    registerUpdates()
+    registerUpdates(resident)
     const getShortcut = resident ? resident.getShortcut : registerCaptureShortcut(icon)
     registerCaptureIpc(getShortcut)
     if (!residentUrl) {

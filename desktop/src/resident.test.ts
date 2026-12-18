@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Mock } from "vitest"
 import type { ChannelMessage, LineChannel } from "./line-channel"
+import { emptyHistory } from "./update-state"
 import {
   RESIDENT_FOCUS_TIMEOUT_MS, RESIDENT_PROTOCOL_VERSION, RESIDENT_REQUEST_TIMEOUT_MS, connectResident, routeFromArguments,
 } from "./resident"
@@ -136,6 +137,23 @@ describe("resident client", () => {
     expect(channel.sent).toHaveLength(1)
     vi.advanceTimersByTime(1)
     expect(channel.sent.slice(1)).toEqual([{ type: "focus-refused" }])
+  })
+
+  it("routes manual and scheduled update results and reports a failed restart", async () => {
+    const client = connectResident(channel, lost)
+    const notify = vi.fn()
+    client.onUpdatesChecked(notify)
+    const check = client.checkUpdates()
+    const restart = client.restartAfterUpdate()
+    expect(channel.sent.slice(1)).toEqual([{ type: "updates-check", id: 1 }, { type: "restart", id: 2 }])
+    const history = { ...emptyHistory(), lastAttempt: 10, lastSuccess: 20 }
+    channel.receive({ type: "updates-checked", history: null })
+    channel.receive({ type: "updates-checked", history })
+    channel.receive({ type: "updates-checked", id: 1, history, error: "network" })
+    channel.receive({ type: "restart-failed", id: 2, error: "storage" })
+    await expect(check).resolves.toEqual({ history, error: "network" })
+    await expect(restart).rejects.toMatchObject({ kind: "storage" })
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ history, error: undefined })
   })
 
   it("sends what the window has to say, and asks to quit the whole app", () => {

@@ -1,8 +1,10 @@
 import { EventEmitter } from "node:events"
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { ResidentClient, UpdateCheck } from "./resident"
+import { DAY, emptyHistory } from "./update-state"
 const mocks = vi.hoisted(() => ({ spawn: vi.fn(() => ({ unref: vi.fn() })), handle: vi.fn(), removeHandler: vi.fn(), createUpdateDriver: vi.fn(), preserve: vi.fn(), cancel: vi.fn(), notify: vi.fn() }))
 const app = Object.assign(new EventEmitter(), { isPackaged: true, getVersion: () => "1.0.0", getPath: () => directory, relaunch: vi.fn(), quit: vi.fn() })
 const sender = { mainFrame: {} }
@@ -35,6 +37,46 @@ afterEach(() => {
 })
 
 describe("updater main wiring", () => {
+  it("loads resident history and forwards checks without scheduling, writing or notifying", async () => {
+    const { registerUpdates } = await import("./register-updates")
+    const release = await driver.check()
+    driver.check.mockClear()
+    const history = { ...emptyHistory(), release, lastSuccess: 1000 }
+    const saved = JSON.stringify(history)
+    const path = join(directory, "updates.json")
+    writeFileSync(path, saved)
+    const client = {
+      checkUpdates: vi.fn().mockResolvedValue({ history: { ...history, lastAttempt: 1234 }, error: "network" }),
+      onUpdatesChecked: vi.fn<(listener: (checked: UpdateCheck) => void) => void>(),
+    }
+    const updates = registerUpdates(client as unknown as ResidentClient)
+    expect(updates.getState()).toMatchObject({ status: "available", release, lastSuccess: 1000 })
+    await vi.advanceTimersByTimeAsync(DAY)
+    expect(client.checkUpdates).not.toHaveBeenCalled()
+    await expect(updates.check()).resolves.toMatchObject({ status: "error", error: "network", lastAttempt: 1234, release })
+    expect(client.checkUpdates).toHaveBeenCalledOnce()
+    expect(driver.check).not.toHaveBeenCalled()
+    expect(readFileSync(path, "utf8")).toBe(saved)
+    expect(mocks.notify).not.toHaveBeenCalled()
+
+    const [deliver] = client.onUpdatesChecked.mock.calls[0]
+    deliver({ history: { ...history, release: null, lastSuccess: 1235 } })
+    expect(updates.getState()).toMatchObject({ status: "up-to-date", lastSuccess: 1235 })
+  })
+
+  it("delegates restart and keeps the normal update error if the resident cannot quit", async () => {
+    const { registerUpdates } = await import("./register-updates")
+    const restartAfterUpdate = vi.fn().mockRejectedValue({ kind: "installation" })
+    registerUpdates({ onUpdatesChecked: vi.fn(), restartAfterUpdate } as unknown as ResidentClient)
+    const lifecycle = mocks.createUpdateDriver.mock.calls[0][2]
+    await lifecycle.prepare()
+    await expect(lifecycle.restart()).rejects.toMatchObject({ kind: "installation" })
+    expect(restartAfterUpdate).toHaveBeenCalledOnce()
+    expect(mocks.preserve).not.toHaveBeenCalled()
+    expect(mocks.spawn).not.toHaveBeenCalled()
+    expect(app.relaunch).not.toHaveBeenCalled()
+    expect(app.quit).not.toHaveBeenCalled()
+  })
   it("registers parameterless actions, validates senders and disposes handlers on quit", async () => {
     const { registerUpdates } = await import("./register-updates")
     registerUpdates()

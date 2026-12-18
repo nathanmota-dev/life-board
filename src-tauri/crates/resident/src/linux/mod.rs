@@ -5,6 +5,7 @@ mod lifecycle;
 mod locale;
 mod notification;
 mod profile;
+mod restart;
 mod secret_key;
 mod secret_service;
 mod shell;
@@ -12,6 +13,7 @@ mod shortcut;
 mod sound;
 mod startup;
 mod tray;
+mod updates;
 mod window;
 
 use std::error::Error;
@@ -21,21 +23,21 @@ use std::time::{Duration, Instant};
 
 use ksni::TrayMethods;
 use life_board_api::server::{ServerOptions, start_server};
-use life_board_api::services::pomodoro::timer::Status;
 use tokio::io::AsyncReadExt;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use self::locale::Language;
 use self::notification::Notifier;
 use self::profile::Args;
+use self::restart::Restart;
 use self::secret_key::{ElectronExporter, OpenError};
 use self::secret_service::SecretService;
-use self::shell::{Flow, Shell};
+use self::shell::{Relaunch, Shell, ShellEvents};
 use self::shortcut::Shortcut;
 use self::sound::Chime;
 use self::startup::{Autostart, Startup};
 use self::tray::{Action, AppTray, View};
+use self::updates::{Installation, Updates};
 use self::window::Window;
 
 const WINDOW_BINARY: &str = "life-board-window";
@@ -76,7 +78,8 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
         }
     };
     let keyring = SecretService::new(bus.clone());
-    let window_binary = std::env::current_exe()?.with_file_name(WINDOW_BINARY);
+    let binary = std::env::current_exe()?;
+    let window_binary = binary.with_file_name(WINDOW_BINARY);
     let exporter =
         ElectronExporter { binary: window_binary.clone(), profile: profile.clone(), args: args.rest.clone() };
     let secret_key = match secret_key::open(&profile, &keyring, &exporter).await {
@@ -101,10 +104,10 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     }
     profile::remove_mvp_key(&profile);
 
-    let (actions, mut requests) = unbounded_channel();
+    let (actions, requests) = unbounded_channel();
     // The API's timer: the same files and behavior as the Electron shell.
     let pomodoro = server.pomodoro.clone();
-    let mut events = pomodoro.subscribe();
+    let events = pomodoro.subscribe();
     let notifier = match bus {
         Some(connection) => Notifier::new(connection, actions.clone())
             .await
@@ -113,20 +116,25 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
         None => None,
     };
     let language = locale::load(&profile).unwrap_or_else(Language::of_system);
+    let appimage = std::env::var_os("APPIMAGE").filter(|path| !path.is_empty()).map(PathBuf::from);
+    let (restart, source) = Installation::detect(&binary, appimage.clone()).map_or((None, None), |installation| {
+        (Some(Restart::new(installation.executable, &args.rest, &profile)), Some(installation.source))
+    });
+    let updates = Updates::new(&profile, source);
     let autostart = Autostart::new(
         std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).as_deref(),
         &home,
-        std::env::var_os("APPIMAGE").map(PathBuf::from).as_deref(),
-        &std::env::current_exe()?,
+        appimage.as_deref(),
+        &binary,
         &args.rest.iter().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>(),
     );
     let startup = Startup::load(&profile, autostart);
-    let (window, mut window_events) =
+    let (window, window_events) =
         Window::new(window_binary, server.url.clone(), profile.clone(), args.rest, pomodoro.clone());
     let mut shell =
         Shell::new(language, pomodoro.clone(), profile, startup, Chime::prepare(&runtime_dir), notifier, window);
 
-    let mut view = View::new(&shell.timer, now_ms(), shell.language);
+    let view = View::new(&shell.timer, now_ms(), shell.language);
     // The tray host may only show up after login; ksni registers again when it does.
     let tray = AppTray::new(view.clone(), actions.clone()).assume_sni_available(true).spawn().await?;
     tracing::info!("tray ready in {} ms", started.elapsed().as_millis());
@@ -136,41 +144,23 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
         // The shell may have started this app from a launcher that gave it a token to take the focus.
         shell.window.open(None, std::env::var("XDG_ACTIVATION_TOKEN").ok());
     }
-    tokio::spawn(listen(listener, actions));
+    let listener = tokio::spawn(listen(listener, actions));
 
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    loop {
-        let flow = tokio::select! {
-            request = requests.recv() => match request {
-                Some(action) => shell.action(action).await,
-                None => Flow::Quit,
-            },
-            event = events.recv() => shell.timer_event(event),
-            event = window_events.recv() => match event {
-                Some(event) => shell.window_event(event, &shortcut),
-                None => Flow::Quit,
-            },
-            // Redraws the time left; the service completes the phase.
-            () = tokio::time::sleep(Duration::from_secs(1)), if shell.timer.status == Status::Running => Flow::Continue,
-            _ = terminate.recv() => Flow::Quit,
-            _ = interrupt.recv() => Flow::Quit,
-        };
-        if flow == Flow::Quit {
-            break;
-        }
-        let next = View::new(&shell.timer, now_ms(), shell.language);
-        if next != view {
-            view = next.clone();
-            tray.update(|tray| tray.view = next).await;
-        }
-    }
+    let events = ShellEvents { actions: requests, timer: events, window: window_events };
+    let relaunch = Relaunch { restart: restart.as_ref(), socket: &socket };
+    let handoff = shell.run(&tray, view, events, updates, &shortcut, relaunch).await?;
 
     shortcut.close().await;
     shell.window.close().await;
     tray.shutdown().await;
     server.close().await;
+    // Keep the instance socket claimed until the database and timer have stopped.
     let _ = std::fs::remove_file(socket);
+    listener.abort();
+    let _ = listener.await;
+    if let Some(handoff) = handoff {
+        handoff.commit()?;
+    }
     Ok(())
 }
 

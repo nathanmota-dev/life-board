@@ -10,6 +10,7 @@ import { prepareUpdateQuit, cancelUpdateQuit } from "./app-lifecycle"
 import { createUpdateDriver } from "./update-driver"
 import { UpdateFailure, updateStore } from "./update-state"
 import type { UpdateState } from "../../web/src/types/updates"
+import type { ResidentClient } from "./resident"
 
 export function installedFormat(): UpdateState["format"] {
   if (!app.isPackaged || !["x64", "arm64"].includes(process.arch)) return null
@@ -40,19 +41,25 @@ function relaunchAppImage(executable: string, args: string[]) {
     { detached: true, stdio: "ignore" }).unref()
 }
 
-export function registerUpdates() {
+export function registerUpdates(resident?: ResidentClient | null) {
   const format = installedFormat()
   const driver = format ? createUpdateDriver(format, app.getVersion(), {
     async prepare() {
+      if (resident) return
       try { await preservePomodoroForUpdate() } catch { throw new UpdateFailure("storage") }
       // Squirrel closes windows before before-quit; permit that native sequence.
       prepareUpdateQuit()
     },
     cancel() {
+      if (resident) return
       cancelUpdateQuit()
       cancelPomodoroUpdate().catch((error: unknown) => console.error("Não foi possível descartar o pomodoro da atualização:", error))
     },
     restart(executable) {
+      if (resident) return resident.restartAfterUpdate().catch((error: unknown) => {
+        cancelUpdateQuit()
+        throw error
+      })
       const args = process.argv.slice(1).filter((arg) => arg !== "--hidden")
       if (executable) relaunchAppImage(executable, args)
       else app.relaunch({ args })
@@ -61,6 +68,7 @@ export function registerUpdates() {
   }) : null
   const updates = new AppUpdates({
     installedVersion: app.getVersion(), format, driver, store: updateStore(app.getPath("userData")),
+    resident: resident ?? undefined,
     broadcast: (state) => {
       for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send("updates:state", state)
     },

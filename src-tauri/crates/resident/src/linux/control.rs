@@ -13,10 +13,11 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt};
 use life_board_api::services::pomodoro::protocol::Request;
 
 use super::startup::Settings;
+use super::updates::{CheckError, History};
 
 /// Bumped when a message changes, so a window from another build is refused. Keep it equal to
 /// `RESIDENT_PROTOCOL_VERSION` in `desktop/src/resident.ts`.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// The longest line read from the window. Longer ones are skipped, not buffered.
 pub const MAX_LINE: usize = 64 * 1024;
@@ -48,6 +49,12 @@ pub enum Incoming {
         id: u64,
         #[serde(default)]
         patch: Value,
+    },
+    UpdatesCheck {
+        id: u64,
+    },
+    Restart {
+        id: u64,
     },
     GetShortcut {
         id: u64,
@@ -91,6 +98,17 @@ pub enum Outgoing {
         settings: Option<Settings>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    UpdatesChecked {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<u64>,
+        history: History,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<CheckError>,
+    },
+    RestartFailed {
+        id: u64,
+        error: &'static str,
     },
     Quit,
 }
@@ -174,7 +192,9 @@ mod tests {
 
     #[test]
     fn reads_every_message_of_the_window() {
-        assert_eq!(incoming(r#"{"type":"hello","version":1}"#), Incoming::Hello { version: 1 });
+        assert_eq!(incoming(r#"{"type":"hello","version":2}"#), Incoming::Hello { version: 2 });
+        assert_eq!(incoming(r#"{"type":"updates-check","id":7}"#), Incoming::UpdatesCheck { id: 7 });
+        assert_eq!(incoming(r#"{"type":"restart","id":8}"#), Incoming::Restart { id: 8 });
         assert_eq!(
             incoming(r#"{"type":"set-language","language":"pt"}"#),
             Incoming::SetLanguage { language: "pt".into() }

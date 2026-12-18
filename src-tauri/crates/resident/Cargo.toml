@@ -14,14 +14,19 @@ path = "src/main.rs"
 # Other systems only build a stub, so the workspace's checks still run there.
 [target.'cfg(target_os = "linux")'.dependencies]
 base64.workspace = true
+chrono.workspace = true
 futures-lite = "2.7"
 ksni = "0.3.9"
 life-board-api = { path = "../api" }
 png = "0.18"
-rustix = { version = "1", features = ["event", "process"] }
+reqwest.workspace = true
+rustix = { version = "1", features = ["event", "fs", "process"] }
+semver = "1"
 serde.workspace = true
 serde_json.workspace = true
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize"] }
 sha2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

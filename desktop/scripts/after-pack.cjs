@@ -1,7 +1,7 @@
 // electron-builder afterPack hook (desktop/electron-builder.yml). Cargo only builds
 // the API for the machine running it, so a package built for another OS or CPU
 // would ship a backend that can't start. This refuses it.
-const { constants, accessSync, copyFileSync, existsSync, readFileSync, renameSync, statSync } = require("node:fs")
+const { constants, accessSync, copyFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } = require("node:fs")
 const { join } = require("node:path")
 
 // Indexed by builder-util's Arch enum.
@@ -67,6 +67,7 @@ async function afterPack(context) {
   // Opt-in: the MVP uses a separate profile, so a normal package must never include it.
   if (target === "linux-x64" && process.env.LIFE_BOARD_RESIDENT === "1") {
     installResident(context.appOutDir, context.packager.executableName, join(context.packager.projectDir, "target", "release"))
+    writeFileSync(join(context.packager.getResourcesDir(context.appOutDir), "resident-version"), `${context.packager.appInfo.version}\n`)
     console.log("  • installed the resident process  (MVP)")
   }
 }

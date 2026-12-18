@@ -433,6 +433,7 @@ describe("window of the resident process", () => {
     expect(mocks.registerLocale).toHaveBeenCalledExactlyOnceWith(resident)
     expect(mocks.registerNotifications).toHaveBeenCalledExactlyOnceWith("/icon.png", expect.any(Function), resident)
     expect(mocks.registerStartupSettings).toHaveBeenCalledExactlyOnceWith("/tmp/life-board-test", resident)
+    expect(mocks.registerUpdates).toHaveBeenCalledExactlyOnceWith(resident)
   })
 
   it("starts with just capture and can open the main window afterwards", async () => {
