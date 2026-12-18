@@ -16,6 +16,7 @@ use super::locale::{self, Language};
 use super::notification::{Notification, Notifier};
 use super::now_ms;
 use super::restart::{Handoff, Restart};
+use super::shortcut::Shortcut;
 use super::sound::Chime;
 use super::startup::Startup;
 use super::tray::{Action, AppTray, View};
@@ -34,6 +35,12 @@ pub struct ShellEvents {
     pub actions: UnboundedReceiver<Action>,
     pub timer: broadcast::Receiver<Event>,
     pub window: UnboundedReceiver<WindowEvent>,
+}
+
+/// What an update relaunch needs: the installed app and the instance socket to give up.
+pub struct Relaunch<'a> {
+    pub restart: Option<&'a Restart>,
+    pub socket: &'a Path,
 }
 
 pub struct Shell {
@@ -77,8 +84,8 @@ impl Shell {
         mut view: View,
         mut events: ShellEvents,
         mut updates: Updates,
-        restart: Option<&Restart>,
-        socket: &Path,
+        shortcut: &Shortcut,
+        relaunch: Relaunch<'_>,
     ) -> std::io::Result<Option<Handoff>> {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
@@ -102,14 +109,14 @@ impl Shell {
                     }
                     Some(WindowEvent::Message { generation, message: Incoming::Restart { id } }) => {
                         if self.window.current() == Some(generation) {
-                            match begin_restart(restart, socket, &self.pomodoro, &mut self.window, generation).await {
+                            match begin_restart(&relaunch, &self.pomodoro, &mut self.window, generation).await {
                                 Ok(handoff) => break Some(handoff),
                                 Err(error) => self.window.send(generation, Outgoing::RestartFailed { id, error }.line()),
                             }
                         }
                         Flow::Continue
                     }
-                    Some(event) => self.window_event(event),
+                    Some(event) => self.window_event(event, shortcut),
                     None => Flow::Quit,
                 },
                 // Redraws the time left; the service completes the phase.
@@ -132,6 +139,7 @@ impl Shell {
     async fn action(&mut self, action: Action) -> Flow {
         match action {
             Action::Open { route, activation_token } => self.window.open(route, activation_token),
+            Action::Capture { activation_token } => self.window.open_capture(activation_token),
             Action::Timer(command) => {
                 if let Err(error) = self.pomodoro.dispatch(command).await {
                     tracing::error!("the pomodoro did not answer: {error}");
@@ -192,12 +200,12 @@ impl Shell {
         }
     }
 
-    fn window_event(&mut self, event: WindowEvent) -> Flow {
+    fn window_event(&mut self, event: WindowEvent, shortcut: &Shortcut) -> Flow {
         match event {
-            WindowEvent::Message { generation, message } => self.message(generation, message),
+            WindowEvent::Message { generation, message } => self.message(generation, message, shortcut),
             WindowEvent::Exited { generation, status } => {
                 match self.window.exited(generation, &status) {
-                    None => {}
+                    None | Some(Closed::CaptureOnly) => {}
                     Some(Closed::Crashed) => tracing::warn!("the window ended unexpectedly: {status:?}"),
                     Some(Closed::Normally) => {
                         let timer = self.pomodoro.state().status;
@@ -211,7 +219,7 @@ impl Shell {
         }
     }
 
-    fn message(&mut self, generation: u64, message: Incoming) -> Flow {
+    fn message(&mut self, generation: u64, message: Incoming, shortcut: &Shortcut) -> Flow {
         match message {
             Incoming::Hello { version } if version != PROTOCOL_VERSION => {
                 tracing::error!("the window speaks version {version} of the control channel, not {PROTOCOL_VERSION}");
@@ -233,7 +241,13 @@ impl Shell {
                 let result = self.startup.update(&patch);
                 self.reply_startup(generation, id, result);
             }
+            Incoming::GetShortcut { id } => {
+                self.window.send(generation, Outgoing::Shortcut { id, label: shortcut.label() }.line());
+            }
             Incoming::Opened => self.window.opened(generation),
+            Incoming::CaptureOpened => self.window.capture_opened(generation),
+            Incoming::CaptureClosed => self.window.capture_closed(generation),
+            Incoming::MainWindowOpened => self.window.main_window_opened(generation),
             Incoming::FocusRefused => self.window.focus_again(),
             Incoming::Quit => return Flow::Quit,
             // The main loop handles updates and restart, which also controls the API and socket.
@@ -271,13 +285,12 @@ fn update_notification(language: Language, version: &str) -> Notification {
 }
 
 async fn begin_restart(
-    restart: Option<&Restart>,
-    socket: &Path,
+    relaunch: &Relaunch<'_>,
     pomodoro: &PomodoroService,
     window: &mut Window,
     generation: u64,
 ) -> Result<Handoff, &'static str> {
-    let handoff = restart.ok_or("installation")?.prepare(socket).map_err(|error| {
+    let handoff = relaunch.restart.ok_or("installation")?.prepare(relaunch.socket).map_err(|error| {
         tracing::warn!("preparing the update relaunch failed: {error}");
         "installation"
     })?;

@@ -76,7 +76,10 @@
       "pomodoroHint": "An active pomodoro always keeps the app running in the background, even when this is off.",
       "desktopOnly": "These settings are available in the desktop app.",
       "loadError": "Could not load startup settings. Return to this window to try again.",
-      "saveError": "Could not save startup settings. Please try again."
+      "saveError": "Could not save startup settings. Please try again.",
+      "captureShortcut": "Quick capture shortcut",
+      "captureShortcutNone": "None",
+      "captureShortcutSystem": "If your desktop manages this shortcut, open Life Board in your system settings to change it."
     },
     "github": {
       "tokenDescription": "Paste a GitHub personal access token (classic) with the <code>repo</code> and <code>read:user</code> scopes. It is encrypted and stored only on this computer.",
@@ -637,7 +640,7 @@
     "chipPriority": "{{priority}} priority",
     "chipDue": "Due {{date}}",
     "keepAsText": "Keep “{{text}}” as text",
-    "shortcutHint": "Press {{shortcut}} to capture from anywhere, even with the window hidden.",
+    "shortcutHint": "Capture from anywhere, even with the window hidden ({{shortcut}}).",
     "captureWindowHint": "Enter saves · Esc closes"
   },
   "mood": {

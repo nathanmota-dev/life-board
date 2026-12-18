@@ -20,6 +20,9 @@ pub enum Action {
         route: Option<String>,
         activation_token: Option<String>,
     },
+    Capture {
+        activation_token: Option<String>,
+    },
     Timer(Command),
     Quit,
 }

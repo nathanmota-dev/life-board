@@ -4,6 +4,7 @@
 
 mod fake_notifications;
 mod fake_secret_service;
+mod fake_shortcuts;
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use fake_notifications::FakeNotifications;
 use fake_secret_service::FakeSecretService;
+use fake_shortcuts::FakeShortcuts;
 use sha2::{Digest, Sha256};
 use zbus::blocking::{Connection, connection::Builder};
 use zbus::zvariant::{OwnedValue, Value};
@@ -50,6 +52,7 @@ if [ -n "$WINDOW_REQUEST" ]; then
   echo "$WINDOW_REQUEST"
 fi
 pending=
+last_query=
 while true; do
   # A read that times out in the middle of a line keeps what it got: put the rest after it.
   if read -r -t 0.05 chunk; then
@@ -60,6 +63,7 @@ while true; do
       *'"type":"open"'*)
         echo '{"type":"opened"}'
         [ -f "$TEST_DIR/refuse-focus" ] && echo '{"type":"focus-refused"}';;
+      *'"type":"open-capture"'*) echo '{"type":"capture-opened"}';;
     esac
   elif [ $? -le 128 ]; then
     echo "stdin closed" >>"$TEST_DIR/events"
@@ -68,6 +72,13 @@ while true; do
     pending=$pending$chunk
   fi
   [ -f "$TEST_DIR/close-window" ] && exit 0
+  if [ -f "$TEST_DIR/shortcut-query" ]; then
+    query=$(cat "$TEST_DIR/shortcut-query")
+    if [ -n "$query" ] && [ "$query" != "$last_query" ]; then
+      last_query=$query
+      echo "$query"
+    fi
+  fi
   if [ -f "$TEST_DIR/crash-window" ]; then trap - EXIT; rmdir "$TEST_DIR/window.lock"; kill -9 $$; fi
 done
 "#;
@@ -148,6 +159,7 @@ impl Desktop {
             .env_remove("LC_MESSAGES")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_ACTIVATION_TOKEN")
+            .env_remove("XDG_SESSION_TYPE")
             .env("TEST_DIR", self.dir.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -1009,4 +1021,253 @@ fn keeps_the_startup_options_for_the_window() {
     assert!(entry.contains(&format!("Exec=\"{}\" \"--hidden\"\n", app.display())), "{entry}");
     assert!(entry.contains("Icon=life-board-app\n") && entry.contains("X-GNOME-Autostart-enabled=true\n"));
     quit(&desktop, &mut resident, "Quit");
+}
+
+fn wayland(desktop: &Desktop, args: &[&str]) -> Child {
+    spawn(
+        desktop
+            .command()
+            .env("XDG_SESSION_TYPE", "wayland")
+            .arg(format!("--user-data-dir={}", desktop.profile().display()))
+            .args(args),
+    )
+}
+
+fn shortcut_reply(desktop: &Desktop, id: u64, label: Option<&str>) {
+    let request = serde_json::json!({"type": "get-shortcut", "id": id});
+    std::fs::write(desktop.dir.path().join("shortcut-query"), request.to_string()).expect("shortcut query");
+    let reply = serde_json::json!({"type": "shortcut", "id": id, "label": label});
+    until("the shortcut answer", || {
+        desktop
+            .received()
+            .iter()
+            .any(|line| serde_json::from_str::<serde_json::Value>(line).ok().as_ref() == Some(&reply))
+            .then_some(())
+    });
+}
+
+#[test]
+fn registers_capture_from_the_tray_and_updates_the_label_without_restarting() {
+    let desktop = Desktop::new();
+    let portal = FakeShortcuts::start(&desktop.address, false, false);
+    let mut resident = wayland(&desktop, &["--hidden"]);
+    until("the portal to offer the binding", || (portal.calls().len() >= 4).then_some(()));
+    assert_eq!(
+        portal.calls(),
+        ["register dev.nathanmota.lifeboard", "create", "list", "bind capture CTRL+SHIFT+space",]
+    );
+    portal.activate("unrelated");
+    portal.activate("capture");
+    portal.activate("capture");
+    until("two activations on the child pipe", || {
+        (desktop.received().iter().filter(|line| line.contains(r#""type":"open-capture""#)).count() == 2).then_some(())
+    });
+    let starts = desktop.windows();
+    assert_eq!(starts.len(), 1);
+    assert!(starts[0].ends_with("--capture-only token="), "{}", starts[0]);
+    assert!(desktop.received().iter().any(|line| line == r#"{"type":"open-capture","activationToken":"test-token"}"#));
+    shortcut_reply(&desktop, 1, Some("Alt+c"));
+
+    portal.changed("⇧+Ctrl+Space");
+    std::thread::sleep(Duration::from_millis(100));
+    shortcut_reply(&desktop, 2, Some("⇧+Ctrl+Space"));
+    portal.changed("");
+    std::thread::sleep(Duration::from_millis(100));
+    shortcut_reply(&desktop, 3, None);
+
+    desktop.close_window();
+    assert!(resident.try_wait().expect("resident status").is_none());
+    portal.activate("capture");
+    until("the capture to reopen", || (desktop.windows().len() == 2).then_some(()));
+    desktop.click(&resident, "Quit");
+    assert!(exit(&mut resident).success());
+    assert_eq!(portal.calls().last().map(String::as_str), Some("close"));
+}
+
+/// Makes the window send `line`, then waits for the answer to a `get-shortcut` sent after it:
+/// the resident process has handled `line` by then.
+fn window_says(desktop: &Desktop, id: u64, line: &str) {
+    let request = serde_json::json!({"type": "get-shortcut", "id": id});
+    std::fs::write(desktop.dir.path().join("shortcut-query"), format!("{line}\n{request}")).expect("query");
+    until("the window's message to be handled", || {
+        desktop
+            .received()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .any(|reply| reply["type"] == "shortcut" && reply["id"] == id)
+            .then_some(())
+    });
+}
+
+#[test]
+fn closing_the_capture_keeps_the_app_unless_the_main_window_was_opened_from_it() {
+    // Keep in background is off, so only the main window takes the app down with it.
+    for (message, ends) in [(r#"{"type":"capture-closed"}"#, false), (r#"{"type":"main-window-opened"}"#, true)] {
+        let desktop = Desktop::new();
+        let portal = FakeShortcuts::start(&desktop.address, false, false);
+        let mut resident = wayland(&desktop, &["--hidden"]);
+        until("the portal to offer the binding", || (portal.calls().len() >= 4).then_some(()));
+        portal.activate("capture");
+        until("the capture", || desktop.received().iter().any(|line| line.contains("open-capture")).then_some(()));
+        window_says(&desktop, 1, message);
+        desktop.close_window();
+        if ends {
+            assert!(exit(&mut resident).success(), "{message}");
+        } else {
+            assert!(resident.try_wait().expect("resident status").is_none(), "{message}");
+            desktop.click(&resident, "Quit");
+            assert!(exit(&mut resident).success());
+        }
+    }
+}
+
+#[test]
+fn skips_the_dialog_for_a_binding_and_opens_capture_beside_the_main_window() {
+    let desktop = Desktop::new();
+    let portal = FakeShortcuts::start(&desktop.address, true, false);
+    let mut resident = wayland(&desktop, &[]);
+    until("the portal to list the prior binding", || (portal.calls().len() >= 3).then_some(()));
+    until("the main window", || (!desktop.windows().is_empty()).then_some(()));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(portal.calls(), ["register dev.nathanmota.lifeboard", "create", "list"]);
+
+    shortcut_reply(&desktop, 1, Some("⇧+Ctrl+Space"));
+    portal.activate("capture");
+    until("capture command", || desktop.received().iter().any(|line| line.contains("open-capture")).then_some(()));
+    assert_eq!(desktop.windows().len(), 1);
+    assert!(!desktop.windows()[0].contains("--capture-only"));
+
+    desktop.click(&resident, "Quit");
+    assert!(exit(&mut resident).success());
+}
+
+#[test]
+fn runs_without_a_shortcut_when_the_portal_is_missing_or_refuses() {
+    for have_portal in [false, true] {
+        let desktop = Desktop::new();
+        let portal = have_portal.then(|| FakeShortcuts::start(&desktop.address, false, true));
+        let mut resident = wayland(&desktop, &[]);
+        if let Some(portal) = &portal {
+            until("the refused binding", || (portal.calls().len() >= 4).then_some(()));
+        }
+        until("the main window", || (!desktop.windows().is_empty()).then_some(()));
+        shortcut_reply(&desktop, 1, None);
+        desktop.click(&resident, "Quit");
+        assert!(exit(&mut resident).success());
+    }
+}
+
+struct Xvfb(Child);
+
+impl Drop for Xvfb {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn grabs_the_x11_shortcut_only_when_available_and_releases_it_on_quit() {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+
+    let server = Command::new("Xvfb")
+        .args(["-displayfd", "1", "-screen", "0", "800x600x24", "-nolisten", "tcp", "-ac"])
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut server = match server {
+        Ok(child) => Xvfb(child),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("Xvfb is unavailable; skipping the live X11 shortcut check");
+            return;
+        }
+        Err(error) => panic!("could not start Xvfb: {error}"),
+    };
+    let mut display = String::new();
+    BufReader::new(server.0.stdout.take().expect("display pipe")).read_line(&mut display).expect("Xvfb display");
+    let display = format!(":{}", display.trim());
+    let (connection, screen) = x11rb::connect(Some(&display)).expect("Xvfb connection");
+    let setup = connection.setup();
+    let root = setup.roots[screen].root;
+    let min = setup.min_keycode;
+    let mapping = connection
+        .get_keyboard_mapping(min, setup.max_keycode - min + 1)
+        .expect("request keyboard mapping")
+        .reply()
+        .expect("keyboard mapping");
+    let keycode = |symbol| {
+        let offset = mapping
+            .keysyms
+            .chunks_exact(usize::from(mapping.keysyms_per_keycode))
+            .position(|syms| syms.contains(&symbol))
+            .expect("keysym is mapped");
+        min + u8::try_from(offset).expect("keycode offset")
+    };
+    let space = keycode(0x20);
+    let control = keycode(0xffe3);
+    let shift = keycode(0xffe1);
+    let caps = keycode(0xffe5);
+    let num = keycode(0xff7f);
+    let chord = ModMask::CONTROL | ModMask::SHIFT;
+    let grab = || {
+        connection
+            .grab_key(false, root, chord, space, GrabMode::ASYNC, GrabMode::ASYNC)
+            .expect("request key grab")
+            .check()
+            .expect("chord is available")
+    };
+    let desktop = Desktop::new();
+    let start = |args: &[&str]| {
+        spawn(
+            desktop
+                .command()
+                .env("XDG_SESSION_TYPE", "x11")
+                .env("DISPLAY", &display)
+                .arg(format!("--user-data-dir={}", desktop.profile().display()))
+                .args(args),
+        )
+    };
+
+    grab();
+    let mut resident = start(&[]);
+    until("the main window", || (!desktop.windows().is_empty()).then_some(()));
+    shortcut_reply(&desktop, 1, None);
+    desktop.click(&resident, "Quit");
+    assert!(exit(&mut resident).success());
+    connection.ungrab_key(space, root, chord).expect("release test grab").check().expect("ungrab");
+
+    std::fs::remove_file(desktop.dir.path().join("shortcut-query")).expect("clear old query");
+    let mut resident = start(&[]);
+    until("the second main window", || (desktop.windows().len() == 2).then_some(()));
+    // Retry the query while the asynchronous X11 connection and grabs complete.
+    let mut id = 10;
+    until("the X11 binding", || {
+        let query = serde_json::json!({"type": "get-shortcut", "id": id});
+        std::fs::write(desktop.dir.path().join("shortcut-query"), query.to_string()).expect("query");
+        id += 1;
+        desktop.received().iter().any(|line| line.contains(r#""label":"Ctrl+Shift+Space""#)).then_some(())
+    });
+
+    let keys = [
+        (caps, 2),
+        (caps, 3),
+        (num, 2),
+        (num, 3),
+        (control, 2),
+        (shift, 2),
+        (space, 2),
+        (space, 3),
+        (shift, 3),
+        (control, 3),
+    ];
+    for (key, event) in keys {
+        connection.xtest_fake_input(event, key, 0, root, 0, 0, 0).expect("input").check().expect("sent key");
+    }
+    until("the X11 capture activation", || {
+        desktop.received().iter().any(|line| line == r#"{"type":"open-capture"}"#).then_some(())
+    });
+    desktop.click(&resident, "Quit");
+    assert!(exit(&mut resident).success());
+    grab();
 }

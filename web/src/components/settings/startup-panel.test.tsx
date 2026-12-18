@@ -22,6 +22,19 @@ beforeEach(() => {
 afterEach(() => { window.desktop = originalDesktop })
 
 describe("StartupPanel", () => {
+  it("shows the desktop shortcut verbatim and refreshes it on focus", async () => {
+    const getShortcut = vi.fn().mockResolvedValueOnce("⇧+Ctrl+Space").mockResolvedValueOnce(null)
+    window.desktop = {
+      ...window.desktop!,
+      capture: { getShortcut, close: vi.fn(), notifySaved: vi.fn(), onSaved: () => () => {} },
+    }
+    renderWithProviders(<StartupPanel />)
+    expect(await screen.findByText("⇧+Ctrl+Space")).toBeInTheDocument()
+    fireEvent.focus(window)
+    expect(await screen.findByText("None")).toBeInTheDocument()
+    expect(screen.queryByText("⇧+Ctrl+Space")).toBeNull()
+  })
+
   it("loads the OS state and describes the pomodoro exception", async () => {
     getStartupSettings.mockResolvedValue({ startOnLogin: true, keepInBackground: false })
     renderWithProviders(<StartupPanel />)

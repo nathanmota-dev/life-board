@@ -9,6 +9,7 @@ mod restart;
 mod secret_key;
 mod secret_service;
 mod shell;
+mod shortcut;
 mod sound;
 mod startup;
 mod tray;
@@ -31,7 +32,8 @@ use self::profile::Args;
 use self::restart::Restart;
 use self::secret_key::{ElectronExporter, OpenError};
 use self::secret_service::SecretService;
-use self::shell::{Shell, ShellEvents};
+use self::shell::{Relaunch, Shell, ShellEvents};
+use self::shortcut::Shortcut;
 use self::sound::Chime;
 use self::startup::{Autostart, Startup};
 use self::tray::{Action, AppTray, View};
@@ -136,6 +138,7 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     // The tray host may only show up after login; ksni registers again when it does.
     let tray = AppTray::new(view.clone(), actions.clone()).assume_sni_available(true).spawn().await?;
     tracing::info!("tray ready in {} ms", started.elapsed().as_millis());
+    let shortcut = Shortcut::start(language, actions.clone());
 
     if !args.hidden {
         // The shell may have started this app from a launcher that gave it a token to take the focus.
@@ -144,8 +147,10 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     let listener = tokio::spawn(listen(listener, actions));
 
     let events = ShellEvents { actions: requests, timer: events, window: window_events };
-    let handoff = shell.run(&tray, view, events, updates, restart.as_ref(), &socket).await?;
+    let relaunch = Relaunch { restart: restart.as_ref(), socket: &socket };
+    let handoff = shell.run(&tray, view, events, updates, &shortcut, relaunch).await?;
 
+    shortcut.close().await;
     shell.window.close().await;
     tray.shutdown().await;
     server.close().await;

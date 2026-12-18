@@ -76,7 +76,10 @@
       "pomodoroHint": "Um pomodoro ativo sempre mantém o app em segundo plano, mesmo com esta opção desativada.",
       "desktopOnly": "Estas configurações estão disponíveis no aplicativo para desktop.",
       "loadError": "Não foi possível carregar as configurações de inicialização. Volte a esta janela para tentar novamente.",
-      "saveError": "Não foi possível salvar as configurações de inicialização. Tente novamente."
+      "saveError": "Não foi possível salvar as configurações de inicialização. Tente novamente.",
+      "captureShortcut": "Atalho de captura rápida",
+      "captureShortcutNone": "Nenhum",
+      "captureShortcutSystem": "Se o ambiente gráfico gerencia este atalho, abra o Life Board nas configurações do sistema para alterá-lo."
     },
     "github": {
       "tokenDescription": "Cole um token de acesso pessoal do GitHub (clássico) com os escopos <code>repo</code> e <code>read:user</code>. Ele é criptografado e armazenado apenas neste computador.",
@@ -636,7 +639,7 @@
     "chipPriority": "Prioridade {{priority}}",
     "chipDue": "Prazo {{date}}",
     "keepAsText": "Manter “{{text}}” como texto",
-    "shortcutHint": "Pressione {{shortcut}} para capturar de qualquer lugar, mesmo com a janela oculta.",
+    "shortcutHint": "Capture de qualquer lugar, mesmo com a janela oculta ({{shortcut}}).",
     "captureWindowHint": "Enter salva · Esc fecha",
     "triagedCount_zero": "Você organizou {{count}} itens nesta sessão."
   },

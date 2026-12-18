@@ -20,7 +20,7 @@ ksni = "0.3.9"
 life-board-api = { path = "../api" }
 png = "0.18"
 reqwest.workspace = true
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["event", "fs", "process"] }
 semver = "1"
 serde.workspace = true
 serde_json.workspace = true
@@ -30,6 +30,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+x11rb = { version = "0.13.2", default-features = false }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 zeroize = "1.9"
 
@@ -37,6 +38,7 @@ zeroize = "1.9"
 tempfile.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "0.13.2", default-features = false, features = ["xtest"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "p2p", "tokio"] }
 
 [lints]

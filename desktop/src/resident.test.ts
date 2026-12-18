@@ -71,6 +71,27 @@ describe("resident client", () => {
     expect(quit).toHaveBeenCalledOnce()
   })
 
+  it("acknowledges capture only when the window handles it", () => {
+    const client = connectResident(channel, lost)
+    const capture = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false)
+    client.onOpenCapture(capture)
+    channel.receive({ type: "open-capture", activationToken: "activation" })
+    channel.receive({ type: "open-capture", activationToken: 42 })
+    expect(capture.mock.calls).toEqual([["activation"], [undefined]])
+    expect(channel.sent.slice(1)).toEqual([{ type: "capture-opened" }])
+  })
+
+  it("gets the real shortcut label or null", async () => {
+    const client = connectResident(channel, lost)
+    const label = client.getShortcut()
+    const unavailable = client.getShortcut()
+    expect(channel.sent.slice(1)).toEqual([{ type: "get-shortcut", id: 1 }, { type: "get-shortcut", id: 2 }])
+    channel.receive({ type: "shortcut", id: 2, label: null })
+    channel.receive({ type: "shortcut", id: 1, label: "⇧+Ctrl+Space" })
+    await expect(label).resolves.toBe("⇧+Ctrl+Space")
+    await expect(unavailable).resolves.toBeNull()
+  })
+
   it("matches each answer about the startup options to its request by id", async () => {
     const client = connectResident(channel, lost)
     const first = client.requestStartupSettings({ type: "startup-settings-get" })

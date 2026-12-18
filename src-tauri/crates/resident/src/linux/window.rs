@@ -32,6 +32,8 @@ pub enum WindowEvent {
 pub enum Closed {
     /// It exited with success: the user closed it, or it was asked to.
     Normally,
+    /// Closing the quick capture by itself leaves the tray and shortcut available.
+    CaptureOnly,
     /// It crashed, was killed, or was refused for another reason. The tray carries on.
     Crashed,
 }
@@ -45,6 +47,8 @@ struct Running {
     refused: bool,
     /// The last `open` it has not said it got: the route and the activation token.
     unconfirmed: Option<(Option<String>, Option<String>)>,
+    unconfirmed_capture: Option<Outgoing>,
+    capture_only: bool,
 }
 
 pub struct Window {
@@ -97,9 +101,26 @@ impl Window {
                 return;
             }
         }
-        match self.spawn(route.as_deref(), activation_token.as_deref(), true) {
-            Ok(child) => self.attach(child),
+        match self.spawn(route.as_deref(), activation_token.as_deref(), true, false) {
+            Ok(child) => self.attach(child, false),
             Err(error) => tracing::error!("opening the window failed: {error}"),
+        }
+    }
+
+    pub fn open_capture(&mut self, activation_token: Option<String>) {
+        let open = Outgoing::OpenCapture { activation_token };
+        if let Some(running) = self.running.as_mut().filter(|running| !*running.gone.borrow())
+            && running.writer.send(open.line()).is_ok()
+        {
+            running.unconfirmed_capture = Some(open);
+            return;
+        }
+        match self.spawn(None, None, true, true) {
+            Ok(child) => {
+                self.attach(child, true);
+                self.send(self.generations, open.line());
+            }
+            Err(error) => tracing::error!("opening quick capture failed: {error}"),
         }
     }
 
@@ -107,7 +128,7 @@ impl Window {
     /// Electron, which carries the activation token, asks the first one for it and exits.
     pub fn focus_again(&self) {
         let Some(token) = &self.last_token else { return };
-        match self.spawn(None, Some(token), false) {
+        match self.spawn(None, Some(token), false, false) {
             Ok(mut child) => {
                 tokio::spawn(async move { child.wait().await });
             }
@@ -134,16 +155,44 @@ impl Window {
         }
     }
 
+    pub fn capture_opened(&mut self, generation: u64) {
+        if let Some(running) = self.running.as_mut().filter(|running| running.generation == generation) {
+            running.unconfirmed_capture = None;
+        }
+    }
+
+    pub fn capture_closed(&mut self, generation: u64) {
+        if let Some(running) = self.running.as_mut().filter(|running| running.generation == generation) {
+            running.capture_only = true;
+        }
+    }
+
+    pub fn main_window_opened(&mut self, generation: u64) {
+        if let Some(running) = self.running.as_mut().filter(|running| running.generation == generation) {
+            running.capture_only = false;
+        }
+    }
+
     /// Records that a window ended. `None` for one that was already replaced, or that ended
     /// before it could get an `open`: that one is asked for again, so the click is not lost.
     pub fn exited(&mut self, generation: u64, status: &std::io::Result<ExitStatus>) -> Option<Closed> {
         let running = self.running.take_if(|running| running.generation == generation)?;
+        let retry = running.unconfirmed.is_some() || running.unconfirmed_capture.is_some();
         if let Some((route, activation_token)) = running.unconfirmed {
             self.open(route, activation_token);
+        }
+        if let Some(Outgoing::OpenCapture { activation_token }) = running.unconfirmed_capture {
+            self.open_capture(activation_token);
+        }
+        if retry {
             return None;
         }
         let clean = status.as_ref().is_ok_and(ExitStatus::success) && !running.refused;
-        Some(if clean { Closed::Normally } else { Closed::Crashed })
+        Some(match (clean, running.capture_only) {
+            (false, _) => Closed::Crashed,
+            (true, true) => Closed::CaptureOnly,
+            (true, false) => Closed::Normally,
+        })
     }
 
     /// Asks the window to quit without waiting; it is killed if it takes too long.
@@ -151,6 +200,8 @@ impl Window {
         let timeout = self.quit_timeout;
         let Some(running) = &mut self.running else { return };
         running.refused = true;
+        running.unconfirmed = None;
+        running.unconfirmed_capture = None;
         let _ = running.writer.send(Outgoing::Quit.line());
         if let Some(kill) = running.kill.take() {
             let mut gone = running.gone.clone();
@@ -191,7 +242,13 @@ impl Window {
         Ok(())
     }
 
-    fn spawn(&self, route: Option<&str>, activation_token: Option<&str>, controlled: bool) -> std::io::Result<Child> {
+    fn spawn(
+        &self,
+        route: Option<&str>,
+        activation_token: Option<&str>,
+        controlled: bool,
+        capture_only: bool,
+    ) -> std::io::Result<Child> {
         let channel = if controlled { Stdio::piped } else { Stdio::null };
         let mut command = Command::new(&self.binary);
         command
@@ -204,6 +261,9 @@ impl Window {
         if let Some(route) = route {
             command.arg(format!("--open-route={route}"));
         }
+        if capture_only {
+            command.arg("--capture-only");
+        }
         match activation_token {
             Some(token) => command.env("XDG_ACTIVATION_TOKEN", token),
             None => command.env_remove("XDG_ACTIVATION_TOKEN"),
@@ -211,13 +271,13 @@ impl Window {
         command.spawn()
     }
 
-    fn attach(&mut self, mut child: Child) {
+    fn attach(&mut self, mut child: Child, capture_only: bool) {
         self.generations += 1;
         let generation = self.generations;
         let (writer, lines) = unbounded_channel();
         let (gone_sender, gone) = watch::channel(false);
         let (kill, killed) = oneshot::channel();
-        if let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) {
+        let reader = if let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) {
             // Subscribed and queued here, not in a task: the state is the first line the window gets,
             // and no change can slip in between.
             let events = self.pomodoro.subscribe();
@@ -230,10 +290,21 @@ impl Window {
                 writer: writer.clone(),
                 events: self.events.clone(),
             };
-            tokio::spawn(reader.read(stdout, gone.clone()));
-        }
-        tokio::spawn(wait_for_exit(child, killed, generation, self.events.clone(), gone_sender));
-        self.running = Some(Running { generation, writer, kill: Some(kill), gone, refused: false, unconfirmed: None });
+            Some(tokio::spawn(reader.read(stdout)))
+        } else {
+            None
+        };
+        tokio::spawn(wait_for_exit(child, killed, generation, self.events.clone(), gone_sender, reader));
+        self.running = Some(Running {
+            generation,
+            writer,
+            kill: Some(kill),
+            gone,
+            refused: false,
+            unconfirmed: None,
+            unconfirmed_capture: None,
+            capture_only,
+        });
     }
 }
 
@@ -286,14 +357,10 @@ struct Reader {
 impl Reader {
     /// The pomodoro requests are answered here; everything else is for the resident process.
     /// Lines that are not messages are logged, without their content, and ignored.
-    async fn read(self, stdout: ChildStdout, mut gone: watch::Receiver<bool>) {
+    async fn read(self, stdout: ChildStdout) {
         let mut reader = BufReader::new(stdout);
         loop {
-            let read = tokio::select! {
-                read = control::read_line(&mut reader, MAX_LINE) => read,
-                _ = gone.wait_for(|gone| *gone) => break,
-            };
-            match read {
+            match control::read_line(&mut reader, MAX_LINE).await {
                 Ok(Read::Line(line)) => match control::parse(&line) {
                     Ok(Line::Pomodoro(request)) => {
                         let reply = protocol::answer(&self.pomodoro, request).await;
@@ -302,7 +369,7 @@ impl Reader {
                     Ok(Line::Control(message)) => {
                         let _ = self.events.send(WindowEvent::Message { generation: self.generation, message });
                     }
-                    Err(error) => tracing::warn!("ignoring a line of the window: {error}"),
+                    Err(_) => tracing::warn!("ignoring an invalid line of the window"),
                 },
                 Ok(Read::TooLong) => tracing::warn!("ignoring a line of the window over {MAX_LINE} bytes"),
                 Ok(Read::End) | Err(_) => break,
@@ -317,6 +384,7 @@ async fn wait_for_exit(
     generation: u64,
     events: UnboundedSender<WindowEvent>,
     gone: watch::Sender<bool>,
+    reader: Option<tokio::task::JoinHandle<()>>,
 ) {
     let status = tokio::select! {
         status = child.wait() => status,
@@ -326,6 +394,12 @@ async fn wait_for_exit(
         }
     };
     let _ = gone.send(true);
+    // A capture acknowledged just before closing must not be opened again.
+    if let Some(mut reader) = reader
+        && tokio::time::timeout(Duration::from_millis(100), &mut reader).await.is_err()
+    {
+        reader.abort();
+    }
     let _ = events.send(WindowEvent::Exited { generation, status });
 }
 
@@ -358,7 +432,12 @@ case $mode in
 esac
 while read -r line; do
   echo "$line" >>"$DIR/received"
-  case $line in *'"type":"open"'*) echo '{"type":"opened"}';; esac
+  case $line in
+    *'"type":"open"'*) echo '{"type":"opened"}';;
+    *'"type":"open-capture"'*)
+      echo '{"type":"capture-opened"}'
+      [ "$mode" = close-capture ] && exit 0;;
+  esac
   [ "$line" = '{"type":"quit"}' ] && [ "$mode" != stubborn ] && exit 0
 done
 "#;
@@ -455,6 +534,73 @@ done
         let received = fixture.until("the message", "received", 2).await;
         assert_eq!(received[1..], [r#"{"type":"open","route":"/pomodoro","activationToken":"token"}"#]);
         assert_eq!(fixture.log("starts").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn capture_uses_one_child_and_passes_the_token_only_on_the_pipe() {
+        let mut fixture = Fixture::new("").await;
+        fixture.window.open_capture(Some("first-token".into()));
+        fixture.until("capture start", "starts", 1).await;
+        fixture.window.open_capture(Some("next-token".into()));
+        let starts = fixture.log("starts");
+        assert_eq!(starts.len(), 1);
+        assert!(starts[0].ends_with("--capture-only token= appimage="));
+        let received = fixture.until("capture messages", "received", 3).await;
+        assert_eq!(
+            received[1..],
+            [
+                r#"{"type":"open-capture","activationToken":"first-token"}"#,
+                r#"{"type":"open-capture","activationToken":"next-token"}"#
+            ]
+        );
+        assert_eq!(fixture.window.current(), Some(1));
+        fixture.window.close().await;
+    }
+
+    #[tokio::test]
+    async fn closing_a_capture_only_child_is_reported_separately() {
+        let mut fixture = Fixture::new("close-capture").await;
+        fixture.window.open_capture(None);
+        let WindowEvent::Message { generation, message: Incoming::CaptureOpened } = fixture.next().await else {
+            panic!("expected capture acknowledgment");
+        };
+        fixture.window.capture_opened(generation);
+        let WindowEvent::Exited { generation, status } = fixture.next().await else { panic!("expected exit") };
+        assert_eq!(fixture.window.exited(generation, &status), Some(Closed::CaptureOnly));
+        assert_eq!(fixture.window.current(), None);
+    }
+
+    #[tokio::test]
+    async fn the_child_ends_as_capture_only_when_its_last_window_is_the_capture() {
+        let mut fixture = Fixture::new("").await;
+        fixture.start(None, None).await;
+        fixture.until("the state", "received", 1).await;
+        fixture.window.capture_closed(7); // Another window's.
+        fixture.window.capture_closed(1);
+        fixture.window.send(1, Outgoing::Quit.line()); // The user closes it.
+        let WindowEvent::Exited { generation, status } = fixture.next().await else { panic!("expected an exit") };
+        assert_eq!(fixture.window.exited(generation, &status), Some(Closed::CaptureOnly));
+    }
+
+    #[tokio::test]
+    async fn a_capture_child_that_opened_the_main_window_ends_normally() {
+        let mut fixture = Fixture::new("").await;
+        fixture.window.open_capture(None);
+        loop {
+            match fixture.next().await {
+                WindowEvent::Message { generation, message: Incoming::CaptureOpened } => {
+                    fixture.window.capture_opened(generation);
+                    break;
+                }
+                WindowEvent::Message { .. } => {}
+                WindowEvent::Exited { .. } => panic!("the window ended"),
+            }
+        }
+        fixture.window.main_window_opened(7); // Another window's.
+        fixture.window.main_window_opened(1);
+        fixture.window.send(1, Outgoing::Quit.line()); // The user closes it.
+        let WindowEvent::Exited { generation, status } = fixture.next().await else { panic!("expected an exit") };
+        assert_eq!(fixture.window.exited(generation, &status), Some(Closed::Normally));
     }
 
     #[tokio::test]
