@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use chrono::TimeDelta;
 use serde::Serialize;
@@ -9,8 +11,10 @@ use crate::services::google_auth_client::GoogleAuthError;
 pub const SETTINGS_ID: &str = "default";
 /// Where Google sends the browser back, under the sidecar's own address.
 pub const CALLBACK_PATH: &str = "/api/google/oauth/callback";
-/// How long a started connection waits for Google's answer.
+/// How long a started connection waits for the browser to call back.
 pub const FLOW_TTL: TimeDelta = TimeDelta::minutes(10);
+/// How long the callback can spend exchanging the code and preparing the account.
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// An access token this close to expiring is refreshed first.
 pub const REFRESH_MARGIN: TimeDelta = TimeDelta::seconds(60);
 /// Used when Google doesn't say how long an access token lasts.
@@ -25,7 +29,7 @@ pub struct GoogleStatus {
     pub email: Option<String>,
     /// This build ships an OAuth client, so an account can be connected.
     pub available: bool,
-    /// A connection started in the browser is waiting for Google's answer.
+    /// A login is waiting for the browser or being completed by the API.
     pub pending: bool,
     /// Google refused the stored refresh token; connecting again fixes it.
     pub reauth_required: bool,

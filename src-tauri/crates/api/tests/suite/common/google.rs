@@ -15,6 +15,7 @@ use life_board_api::services::google_calendar_client::{
     CalendarResult, EventRef, EventWindow, GoogleCalendarApi, GoogleCalendarError, GoogleEvent, GoogleEventBody,
     PrimaryCalendar,
 };
+use tokio::sync::oneshot;
 
 use super::{crypto, ms};
 
@@ -28,11 +29,17 @@ pub const REDIRECT_URI: &str = "http://127.0.0.1:4567/api/google/oauth/callback"
 type Answer<T> = Box<dyn Fn(usize) -> GoogleAuthResult<T> + Send + Sync>;
 type PrimaryAnswer = Box<dyn Fn(&str) -> GoogleAuthResult<String> + Send + Sync>;
 
+struct ExchangeGate {
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
 /// Records every call; each method answers with its closure, given how many times
 /// that method ran before. Refreshes hand out `access-1`, `access-2`, …
 pub struct FakeGoogle {
     calls: Mutex<Vec<String>>,
     exchange: Mutex<Answer<GoogleTokens>>,
+    exchange_gate: Mutex<Option<ExchangeGate>>,
     refresh: Mutex<Answer<GoogleTokens>>,
     revoke: Mutex<Answer<()>>,
     primary: Mutex<PrimaryAnswer>,
@@ -51,6 +58,7 @@ impl Default for FakeGoogle {
         Self {
             calls: Mutex::new(Vec::new()),
             exchange: Mutex::new(Box::new(|_| Ok(tokens("access-0", Some(REFRESH_TOKEN))))),
+            exchange_gate: Mutex::default(),
             refresh: Mutex::new(Box::new(|count| Ok(tokens(&format!("access-{}", count + 1), None)))),
             revoke: Mutex::new(Box::new(|_| Ok(()))),
             primary: Mutex::new(Box::new(|_| Ok(EMAIL.into()))),
@@ -84,6 +92,14 @@ impl FakeGoogle {
         *self.exchange.lock().unwrap() = Box::new(answer);
     }
 
+    /// Pauses the next exchange until the test releases it.
+    pub fn hold_exchange(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait_for_exchange) = oneshot::channel();
+        let (release_exchange, release) = oneshot::channel();
+        *self.exchange_gate.lock().unwrap() = Some(ExchangeGate { entered, release });
+        (wait_for_exchange, release_exchange)
+    }
+
     pub fn on_refresh(&self, answer: impl Fn(usize) -> GoogleAuthResult<GoogleTokens> + Send + Sync + 'static) {
         *self.refresh.lock().unwrap() = Box::new(answer);
     }
@@ -111,6 +127,11 @@ impl GoogleAuthApi for FakeGoogle {
         let CodeGrant { code, code_verifier, redirect_uri } = grant;
         let count =
             self.record(format!("exchange_code({}, {code}, {code_verifier}, {redirect_uri})", client(credentials)));
+        let gate = self.exchange_gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.entered.send(());
+            let _ = gate.release.await;
+        }
         (self.exchange.lock().unwrap())(count)
     }
 

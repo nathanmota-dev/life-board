@@ -26,12 +26,16 @@ use crate::services::google_auth_client::{
 /// The clock the expiries follow; tests replace it.
 pub type Now = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
-/// A connection waiting for the browser. Single use: a matching callback consumes it.
-struct PendingFlow {
+struct BrowserFlow {
     state: String,
     code_verifier: String,
     redirect_uri: String,
     expires_at: Timestamp,
+}
+
+enum PendingFlow {
+    Waiting(BrowserFlow),
+    Exchanging(String),
 }
 
 struct CachedToken {
@@ -127,10 +131,10 @@ impl GoogleService {
         self.conflict.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// Drops an expired flow, so a late callback finds nothing.
+    /// Only the wait for the browser uses the consent deadline.
     async fn pending_flow_alive(&self) -> bool {
         let mut pending = self.pending.lock().await;
-        if pending.as_ref().is_some_and(|flow| flow.expires_at <= self.now()) {
+        if matches!(pending.as_ref(), Some(PendingFlow::Waiting(flow)) if flow.expires_at <= self.now()) {
             *pending = None;
         }
         pending.is_some()
@@ -145,7 +149,8 @@ impl GoogleService {
         let auth_url = authorization_url(self.client.accounts_url(), &client_id, &redirect_uri, &state, &code_verifier)
             .map_err(unavailable)?;
         let expires_at = self.now() + FLOW_TTL;
-        *self.pending.lock().await = Some(PendingFlow { state, code_verifier, redirect_uri, expires_at });
+        *self.pending.lock().await =
+            Some(PendingFlow::Waiting(BrowserFlow { state, code_verifier, redirect_uri, expires_at }));
         Ok(GoogleConnectStart { auth_url })
     }
 
@@ -153,31 +158,75 @@ impl GoogleService {
         *self.pending.lock().await = None;
     }
 
-    /// Takes the pending flow when `state` matches it. A wrong state leaves it in place.
-    async fn take_flow(&self, state: Option<&str>) -> ApiResult<PendingFlow> {
-        let mut pending = self.pending.lock().await;
-        let Some(flow) = pending.as_ref() else {
-            return Err(ApiError::bad_request("no_pending_flow", "No Google connection is waiting for an answer."));
-        };
-        if state != Some(flow.state.as_str()) {
-            return Err(ApiError::bad_request("invalid_state", "The answer doesn't match the pending connection."));
+    /// Consumes the browser answer while leaving the exchange visible to status polls.
+    fn take_flow(&self, pending: &mut Option<PendingFlow>, state: Option<&str>) -> ApiResult<BrowserFlow> {
+        match pending.take() {
+            Some(PendingFlow::Waiting(flow)) if state != Some(flow.state.as_str()) => {
+                *pending = Some(PendingFlow::Waiting(flow));
+                Err(ApiError::bad_request("invalid_state", "The answer doesn't match the pending connection."))
+            }
+            Some(PendingFlow::Waiting(flow)) if flow.expires_at <= self.now() => {
+                Err(ApiError::bad_request("flow_expired", "The connection took too long. Start it again."))
+            }
+            Some(PendingFlow::Waiting(flow)) => {
+                *pending = Some(PendingFlow::Exchanging(flow.state.clone()));
+                Ok(flow)
+            }
+            other => {
+                *pending = other;
+                Err(no_pending_flow())
+            }
         }
-        let flow = pending.take().ok_or_else(|| ApiError::internal("pending flow vanished"))?;
-        if flow.expires_at <= self.now() {
-            return Err(ApiError::bad_request("flow_expired", "The connection took too long. Start it again."));
-        }
-        Ok(flow)
     }
 
     /// The browser came back with an error (consent denied): ends the flow it belongs to.
     pub async fn fail_connect(&self, state: Option<&str>) -> ApiResult<()> {
-        self.take_flow(state).await.map(drop)
+        let mut pending = self.pending.lock().await;
+        self.take_flow(&mut pending, state)?;
+        *pending = None;
+        Ok(())
     }
 
     /// Checks the state and expiry, exchanges the code, reads the account email
     /// and seals the refresh token. Returns the email.
     pub async fn finish_connect(&self, code: &str, state: Option<&str>) -> ApiResult<String> {
-        let flow = self.take_flow(state).await?;
+        let flow = {
+            let mut pending = self.pending.lock().await;
+            self.take_flow(&mut pending, state)?
+        };
+        let (service, code) = (self.clone(), code.to_owned());
+        // Finish or time out even if the browser closes the callback request.
+        tokio::spawn(async move { service.complete_connect(&code, flow).await }).await.map_err(ApiError::internal)?
+    }
+
+    async fn complete_connect(&self, code: &str, flow: BrowserFlow) -> ApiResult<String> {
+        let account = tokio::time::timeout(CONNECT_TIMEOUT, async {
+            let account = self.exchange_account(code, &flow).await?;
+            Ok((account, self.access.lock().await))
+        })
+        .await
+        .unwrap_or_else(|_| Err(unavailable("The Google connection timed out. Connect again.")));
+
+        // Check ownership and save under the same lock so cancel or a new login
+        // can take effect while Google is answering, before the account is saved.
+        let mut pending = self.pending.lock().await;
+        if !matches!(pending.as_ref(), Some(PendingFlow::Exchanging(state)) if *state == flow.state) {
+            return Err(no_pending_flow());
+        }
+        let result = match account {
+            Ok(((email, sealed, token), mut cache)) => {
+                store::save_account(&self.db, email.clone(), sealed, self.now()).await.map(|()| {
+                    *cache = Some(token);
+                    email
+                })
+            }
+            Err(error) => Err(error),
+        };
+        *pending = None;
+        result
+    }
+
+    async fn exchange_account(&self, code: &str, flow: &BrowserFlow) -> ApiResult<(String, SealedSecret, CachedToken)> {
         let credentials = self.require_credentials()?;
         let tokens = self
             .client
@@ -189,13 +238,11 @@ impl GoogleService {
             .map_err(connect_error)?;
         let refresh_token = tokens
             .refresh_token
-            .clone()
+            .as_deref()
             .ok_or_else(|| unavailable("Google returned no refresh token. Connect again."))?;
         let email = self.client.primary_calendar_id(&tokens.access_token).await.map_err(connect_error)?;
-        let sealed = self.crypto.seal(&refresh_token).map_err(ApiError::internal)?;
-        store::save_account(&self.db, email.clone(), sealed, self.now()).await?;
-        *self.access.lock().await = Some(self.cached(&tokens));
-        Ok(email)
+        let sealed = self.crypto.seal(refresh_token).map_err(ApiError::internal)?;
+        Ok((email, sealed, self.cached(&tokens)))
     }
 
     /// Revokes the refresh token (best effort), then forgets the account. The
@@ -317,6 +364,10 @@ impl GoogleService {
             ApiError::bad_request("missing_credentials", "This build of Life Board has no Google OAuth client.")
         })
     }
+}
+
+fn no_pending_flow() -> ApiError {
+    ApiError::bad_request("no_pending_flow", "No Google connection is waiting for an answer.")
 }
 
 fn google_failure(error: impl std::fmt::Display) -> GoogleTokenError {
