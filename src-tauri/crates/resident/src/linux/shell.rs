@@ -188,13 +188,7 @@ impl Shell {
             }
         }
         if let Some(version) = checked.notify {
-            self.notify(Notification {
-                title: locale::t(self.language, "notify.updateTitle", &[]),
-                body: locale::t(self.language, "notify.updateBody", &[("version", &version)]),
-                route: Some("/settings?tab=updates".into()),
-                silent: false,
-                sound_file: None,
-            });
+            self.notify(update_notification(self.language, &version));
         }
     }
 
@@ -265,6 +259,17 @@ impl Shell {
     }
 }
 
+/// Announces a new release; a click opens the updates tab of Settings.
+fn update_notification(language: Language, version: &str) -> Notification {
+    Notification {
+        title: locale::t(language, "notify.updateTitle", &[]),
+        body: locale::t(language, "notify.updateBody", &[("version", &version)]),
+        route: Some("/settings?tab=updates".into()),
+        silent: false,
+        sound_file: None,
+    }
+}
+
 async fn begin_restart(
     restart: Option<&Restart>,
     socket: &Path,
@@ -288,4 +293,22 @@ async fn begin_restart(
         return Err("installation");
     }
     Ok(handoff)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn announces_a_release_in_the_chosen_language_and_opens_the_updates_tab() {
+        for language in [Language::En, Language::Pt] {
+            let notification = update_notification(language, "1.6.0");
+            assert_eq!(notification.title, locale::t(language, "notify.updateTitle", &[]));
+            assert_eq!(notification.body, locale::t(language, "notify.updateBody", &[("version", &"1.6.0")]));
+            assert!(notification.body.contains("1.6.0"));
+            assert_eq!(notification.route.as_deref(), Some("/settings?tab=updates"));
+            assert!(!notification.silent);
+            assert!(notification.sound_file.is_none());
+        }
+    }
 }

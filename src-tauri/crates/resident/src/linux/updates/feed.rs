@@ -185,7 +185,7 @@ impl Artifact {
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
-mod tests {
+pub(super) mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -231,6 +231,56 @@ mod tests {
         ] {
             assert_eq!(select(&input, Format::Deb), Err(CheckError::Metadata));
         }
+    }
+
+    #[test]
+    fn accepts_plain_dates_and_text_notes_but_not_a_short_hash() {
+        let feed = fixture("1.6.0", "life-board_1.6.0_amd64.deb")
+            .replace("'2026-01-01T00:00:00Z'", "2026-01-02")
+            .replace("\n  - note: Hello\n  - note: World", " Just text");
+        let release = select(&feed, Format::Deb).expect("feed").expect("new version");
+        assert_eq!(release.release_date.as_deref(), Some("2026-01-02"));
+        assert_eq!(release.notes.as_deref(), Some("Just text"));
+
+        let short = fixture("1.6.0", "life-board_1.6.0_amd64.deb").replacen('A', "", 1);
+        assert_eq!(select(&short, Format::Deb), Err(CheckError::Metadata));
+    }
+
+    /// The packaged files of an installation in `dir`, next to `life-board-app`.
+    pub(crate) fn package(dir: &Path, package_type: Option<&str>) -> PathBuf {
+        let resources = dir.join("resources");
+        std::fs::create_dir_all(&resources).expect("resources");
+        std::fs::write(resources.join("resident-version"), "1.5.1\n").expect("version");
+        std::fs::write(resources.join("app-update.yml"), "provider: generic\nurl: https://127.0.0.1:1\n")
+            .expect("feed config");
+        if let Some(package_type) = package_type {
+            std::fs::write(resources.join("package-type"), package_type).expect("package type");
+        }
+        dir.join("life-board-app")
+    }
+
+    #[test]
+    fn detects_only_a_deb_or_an_absolute_appimage() {
+        let dir = tempfile::tempdir().expect("installation");
+        let binary = package(dir.path(), None);
+        let image = dir.path().join("Life Board.AppImage");
+        let detected = Installation::detect(&binary, Some(image.clone())).expect("AppImage");
+        assert_eq!(detected.executable, image);
+        assert!(Installation::detect(&binary, Some("relative.AppImage".into())).is_none());
+        assert!(Installation::detect(&binary, None).is_none());
+
+        package(dir.path(), Some("rpm"));
+        assert!(Installation::detect(&binary, None).is_none());
+        package(dir.path(), Some("deb\n"));
+        assert_eq!(Installation::detect(&binary, None).expect("DEB").executable, binary);
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_feed_is_a_network_error() {
+        let dir = tempfile::tempdir().expect("installation");
+        let binary = package(dir.path(), Some("deb"));
+        let source = Installation::detect(&binary, None).expect("DEB").source;
+        assert_eq!(source.check().await, Err(CheckError::Network));
     }
 
     #[test]

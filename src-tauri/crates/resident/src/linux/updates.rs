@@ -234,6 +234,38 @@ mod tests {
         assert_eq!(updates.complete(result, 100).requests, [(1, 2), (2, 1)]);
     }
 
+    fn unreachable_source(dir: &Path) -> Source {
+        let binary = feed::tests::package(dir, Some("deb"));
+        Installation::detect(&binary, None).expect("DEB").source
+    }
+
+    #[tokio::test]
+    async fn a_due_check_records_the_failure_and_waits_to_retry() {
+        let installation = tempfile::tempdir().expect("installation");
+        let profile = tempfile::tempdir().expect("profile");
+        let mut updates = Updates::new(profile.path(), Some(unreachable_source(installation.path())));
+        let before = super::super::now_ms();
+        let outcome = tokio::time::timeout(Duration::from_secs(60), updates.next()).await.expect("check finished");
+        assert_eq!(outcome.error, Some(CheckError::Network));
+        assert!(outcome.requests.is_empty());
+        assert_eq!(outcome.history.failures, 1);
+        assert!(outcome.history.last_attempt.is_some_and(|attempt| attempt >= before));
+        assert!(outcome.history.next_check >= before + RETRIES[0]);
+        assert_eq!(Store::new(profile.path()).load(super::super::now_ms()), outcome.history);
+    }
+
+    #[tokio::test]
+    async fn a_check_that_cannot_save_its_history_is_a_storage_error() {
+        let installation = tempfile::tempdir().expect("installation");
+        let profile = tempfile::tempdir().expect("profile");
+        std::fs::create_dir(profile.path().join("updates.json")).expect("block the history");
+        let mut updates = Updates::new(profile.path(), Some(unreachable_source(installation.path())));
+        let outcome = updates.request(3, 9).expect("answered at once");
+        assert_eq!(outcome.error, Some(CheckError::Storage));
+        assert_eq!(outcome.requests, [(3, 9)]);
+        assert!(updates.checking.is_none());
+    }
+
     #[test]
     fn truncates_notes_at_the_same_utf16_limit_without_splitting_an_emoji() {
         let notes = "a".repeat(19_999) + "🎉";

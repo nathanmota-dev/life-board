@@ -350,6 +350,8 @@ fn update_handoff_stops_window_api_and_instance_before_the_installed_image_resum
                 .command()
                 .env("APPIMAGE", &image)
                 .env("APPDIR", desktop.dir.path())
+                // A working directory inside the old mount is not kept for the new app.
+                .env("OWD", desktop.dir.path())
                 .env("WINDOW_REQUEST", request)
                 .args(["--hidden", "--no-sandbox", &profile]),
         );
@@ -403,6 +405,50 @@ fn snapshot_or_shutdown_failure_keeps_the_old_window_and_api_running() {
         }
         quit(&desktop, &mut resident, "Quit");
     }
+}
+
+#[test]
+fn answers_the_window_update_checks_with_or_without_an_installation() {
+    for (installed, error) in [(false, "metadata"), (true, "network")] {
+        let desktop = Desktop::new();
+        let mut command = desktop.command();
+        if installed {
+            // The packaged feed is due later, so only the window's request asks for it.
+            command.env("APPIMAGE", prepare_update(&desktop));
+        }
+        let mut resident = spawn(
+            command
+                .arg(format!("--user-data-dir={}", desktop.profile().display()))
+                .env("WINDOW_REQUEST", r#"{"type":"updates-check","id":5}"#),
+        );
+        let answer = until("the update check answered to the window", || {
+            desktop.received().into_iter().find(|line| line.contains(r#""type":"updates-checked""#))
+        });
+        let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON answer");
+        assert_eq!(answer["id"], 5);
+        assert_eq!(answer["error"], error);
+        assert_eq!(answer["history"]["failures"], u8::from(installed));
+        quit(&desktop, &mut resident, "Quit");
+    }
+}
+
+#[test]
+fn tells_the_open_window_about_a_scheduled_check() {
+    let desktop = Desktop::new();
+    let image = prepare_update(&desktop);
+    // Due once the window is open: the resident checks on its own and tells the window.
+    let due = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).expect("clock").as_millis() + 1500;
+    std::fs::write(desktop.profile().join("updates.json"), format!(r#"{{"nextCheck":{due}}}"#)).expect("history");
+    let mut resident =
+        spawn(desktop.command().env("APPIMAGE", image).arg(format!("--user-data-dir={}", desktop.profile().display())));
+    let answer = until("the scheduled check told to the window", || {
+        desktop.received().into_iter().find(|line| line.contains(r#""type":"updates-checked""#))
+    });
+    let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON answer");
+    assert!(answer.get("id").is_none());
+    assert_eq!(answer["error"], "network");
+    assert_eq!(answer["history"]["failures"], 1);
+    quit(&desktop, &mut resident, "Quit");
 }
 
 #[test]

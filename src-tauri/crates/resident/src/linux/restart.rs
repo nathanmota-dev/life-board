@@ -160,6 +160,8 @@ mod tests {
         let socket = dir.path().join("instance.sock");
         drop(restart.prepare(&socket).expect("helper"));
         assert!(!dir.path().join("started").exists());
+        let error = restart.prepare(Path::new("/")).err().expect("a socket outside any directory");
+        assert_eq!(error.to_string(), "the instance socket has no directory");
         std::fs::remove_file(installed).expect("remove image stub");
         assert!(restart.prepare(&socket).is_err());
         assert!(check_executable(dir.path()).is_err());

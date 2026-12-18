@@ -113,4 +113,10 @@ mod tests {
         assert!(release.url.ends_with("/tag/v1.5.2"));
         assert_eq!(release.notes, None);
     }
+
+    #[test]
+    fn a_history_without_a_directory_is_not_saved() {
+        let error = Store(PathBuf::from("/")).save(&History::default()).expect_err("no directory");
+        assert_eq!(error.to_string(), "the update history has no directory");
+    }
 }
