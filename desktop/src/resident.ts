@@ -5,7 +5,7 @@ import { isAllowedRoute } from "./notifications"
 // timer, the tray, the notifications and the sound while no window is open. This process is only
 // the window: it talks to the resident one with JSON lines over its own stdin and stdout.
 //
-// The resident process sends `open`, `startup-settings` (the answer to a request, with its `id`),
+// The resident process sends `open`, `open-capture`, `shortcut`, `startup-settings`,
 // `quit` and the pomodoro messages that `pomodoro.ts` reads. This process sends `hello`,
 // `opened` (once it has handled an `open`), `set-language`, `notification-show`,
 // `startup-settings-get` and `startup-settings-update` (each with an `id`), `focus-refused`, `quit` and the pomodoro requests.
@@ -29,8 +29,10 @@ export type ResidentClient = {
   send: (message: Record<string, unknown>) => void
   /** Sends a request that carries an `id` and resolves with the `settings` of its answer. */
   requestStartupSettings: (message: Record<string, unknown>) => Promise<unknown>
+  getShortcut: () => Promise<string | null>
   /** Runs for each `open`: bring the window to the front, at the route if there is one. */
   onOpen: (listener: (request: OpenRequest) => void) => void
+  onOpenCapture: (listener: (activationToken?: string) => boolean) => void
   /** Runs when the resident process asks this window to quit. */
   onQuit: (listener: () => void) => void
   /** Tells the resident process if the window did not get the focus, so it asks the shell again. */
@@ -49,20 +51,35 @@ export function routeFromArguments(argv: readonly string[]) {
 export function connectResident(channel: LineChannel, onLost: () => void): ResidentClient {
   const pending = new Map<number, Pending>()
   const openListeners = new Set<(request: OpenRequest) => void>()
+  let openCapture: ((activationToken?: string) => boolean) | undefined
   const quitListeners = new Set<() => void>()
   let nextId = 1
 
-  const settle = (id: unknown, outcome: Record<string, unknown>) => {
+  const settle = (id: unknown, value: unknown, error?: unknown) => {
     const entry = typeof id === "number" ? pending.get(id) : undefined
     if (!entry) return
     pending.delete(id as number)
     clearTimeout(entry.timer)
-    if (outcome.settings && !outcome.error) entry.resolve(outcome.settings)
-    else entry.reject(new Error(typeof outcome.error === "string" ? outcome.error : "O processo residente recusou o pedido."))
+    if (value !== undefined && !error) entry.resolve(value)
+    else entry.reject(new Error(typeof error === "string" ? error : "O processo residente recusou o pedido."))
+  }
+
+  const request = (message: Record<string, unknown>) => {
+    const id = nextId++
+    return new Promise<unknown>((resolve, reject) => {
+      const timer = setTimeout(() => settle(id, undefined, "O processo residente não respondeu a tempo."), RESIDENT_REQUEST_TIMEOUT_MS)
+      pending.set(id, { resolve, reject, timer })
+      channel.send({ ...message, id })
+    })
   }
 
   channel.onMessage((message: ChannelMessage) => {
-    if (message.type === "startup-settings") settle(message.id, message)
+    if (message.type === "startup-settings") settle(message.id, message.settings || undefined, message.error)
+    else if (message.type === "shortcut") settle(message.id, message.label)
+    else if (message.type === "open-capture") {
+      const token = typeof message.activationToken === "string" ? message.activationToken : undefined
+      if (openCapture?.(token)) channel.send({ type: "capture-opened" })
+    }
     else if (message.type === "quit") for (const listener of quitListeners) listener()
     else if (message.type === "open") {
       const route = typeof message.route === "string" && isAllowedRoute(message.route) ? message.route : undefined
@@ -73,7 +90,7 @@ export function connectResident(channel: LineChannel, onLost: () => void): Resid
     }
   })
   channel.onClose(() => {
-    for (const id of [...pending.keys()]) settle(id, { error: "O processo residente encerrou." })
+    for (const id of [...pending.keys()]) settle(id, undefined, "O processo residente encerrou.")
     onLost()
   })
   channel.send({ type: "hello", version: RESIDENT_PROTOCOL_VERSION })
@@ -81,15 +98,13 @@ export function connectResident(channel: LineChannel, onLost: () => void): Resid
   return {
     channel,
     send: (message) => channel.send(message),
-    requestStartupSettings: (message) => {
-      const id = nextId++
-      return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => settle(id, { error: "O processo residente não respondeu a tempo." }), RESIDENT_REQUEST_TIMEOUT_MS)
-        pending.set(id, { resolve, reject, timer })
-        channel.send({ ...message, id })
-      })
+    requestStartupSettings: request,
+    getShortcut: async () => {
+      const label = await request({ type: "get-shortcut" }).catch(() => null)
+      return typeof label === "string" ? label : null
     },
     onOpen: (listener) => { openListeners.add(listener) },
+    onOpenCapture: (listener) => { openCapture = listener },
     onQuit: (listener) => { quitListeners.add(listener) },
     expectFocus: (isFocused) => {
       setTimeout(() => {

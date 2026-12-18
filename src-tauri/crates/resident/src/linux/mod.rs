@@ -8,6 +8,7 @@ mod profile;
 mod secret_key;
 mod secret_service;
 mod shell;
+mod shortcut;
 mod sound;
 mod startup;
 mod tray;
@@ -31,6 +32,7 @@ use self::profile::Args;
 use self::secret_key::{ElectronExporter, OpenError};
 use self::secret_service::SecretService;
 use self::shell::{Flow, Shell};
+use self::shortcut::Shortcut;
 use self::sound::Chime;
 use self::startup::{Autostart, Startup};
 use self::tray::{Action, AppTray, View};
@@ -128,6 +130,7 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     // The tray host may only show up after login; ksni registers again when it does.
     let tray = AppTray::new(view.clone(), actions.clone()).assume_sni_available(true).spawn().await?;
     tracing::info!("tray ready in {} ms", started.elapsed().as_millis());
+    let shortcut = Shortcut::start(language, actions.clone());
 
     if !args.hidden {
         // The shell may have started this app from a launcher that gave it a token to take the focus.
@@ -145,7 +148,7 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
             },
             event = events.recv() => shell.timer_event(event),
             event = window_events.recv() => match event {
-                Some(event) => shell.window_event(event),
+                Some(event) => shell.window_event(event, &shortcut),
                 None => Flow::Quit,
             },
             // Redraws the time left; the service completes the phase.
@@ -163,6 +166,7 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
         }
     }
 
+    shortcut.close().await;
     shell.window.close().await;
     tray.shutdown().await;
     server.close().await;

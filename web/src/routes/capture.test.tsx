@@ -81,6 +81,6 @@ describe("CaptureShortcutHint", () => {
     const { InboxPage } = await import("@/routes/inbox")
     renderWithProviders(<InboxPage />)
 
-    expect(await screen.findByText("Press Ctrl+Shift+Space to capture from anywhere, even with the window hidden.")).toBeInTheDocument()
+    expect(await screen.findByText("Capture from anywhere, even with the window hidden (Ctrl+Shift+Space).")).toBeInTheDocument()
   })
 })

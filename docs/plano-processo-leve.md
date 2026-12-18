@@ -6,8 +6,9 @@ Status em 15/12/2026: a fase 0 passou em todos os critérios medidos
 ([resultados](processo-leve-resultados.md)). Falta o teste na sessão real. A fase 1 foi
 feita: o timer roda na API em todos os sistemas. A fase 2 (chave dos segredos) também
 está feita. A fase 3 (bandeja, notificações, som e janelas) foi implementada; faltam as
-checagens na sessão real. As fases 4 a 6 não começaram, e nenhum pacote normal inclui o
-processo residente.
+checagens na sessão real. A fase 4 leva o atalho de captura ao processo residente.
+As fases 5 e 6 não começaram. O processo residente continua disponível no AppImage
+opt-in.
 
 ## Objetivo
 
@@ -177,14 +178,20 @@ Detalhes em [Arquitetura](arquitetura.md#processo-residente-e-janela).
 - [ ] Memória sem janela até 60 MB e abertura pela bandeja com mediana de até 1,5 s, com
   `desktop/scripts/resident-benchmark`.
 
-### Fase 4: atalho e captura rápida (1 a 2 dias)
+### Fase 4: atalho e captura rápida (implementada)
 
-- Registrar `Ctrl+Shift+Space` pelo portal no Wayland e diretamente no X11.
-- Abrir o Electron só com a janela de captura e encerrá-lo depois de salvar.
-- Se o atalho não puder ser registrado, o app segue sem ele, como hoje.
-
-A captura fica mais lenta com o app fechado, porque o Electron inicia do zero. Se
-incomodar no uso real, dá para mantê-lo vivo por um ou dois minutos após o uso.
+- No Wayland, o processo residente usa o portal de atalhos. A integração do AppImage
+  com o desktop deve instalar `dev.nathanmota.lifeboard.desktop` para o portal
+  reconhecer o aplicativo. No X11, o processo registra `Ctrl+Shift+Space` diretamente.
+- As Configurações exibem a combinação informada pelo sistema, ou **Nenhum** quando o
+  atalho está indisponível.
+- A captura reaproveita o Electron se a janela principal estiver aberta e atualiza a
+  Caixa de entrada ao salvar. Quando só a captura está aberta, fechá-la encerra o
+  Electron e mantém o processo residente disponível para o próximo atalho.
+- Em uma sessão GNOME 50.1 isolada, a captura de desenvolvimento recebeu foco sobre
+  outro app em tela cheia. Com o renderer aquecido, a mediana de quatro aberturas
+  cronometradas foi de cerca de 0,48 s. Após fechar a captura, o residente ficou entre
+  28 e 31 MiB de PSS. Falta repetir as medições no AppImage.
 
 ### Fase 5: atualizações (2 a 3 dias)
 

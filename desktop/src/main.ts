@@ -5,7 +5,8 @@ import { startBackend } from "./backend"
 import type { Backend } from "./backend"
 import { applyChromiumSwitches } from "./chromium-switches"
 import { createLineChannel } from "./line-channel"
-import { registerCaptureShortcut, unregisterCaptureShortcut } from "./capture-window"
+import { focusCaptureWindow, openCaptureWindow, registerCaptureIpc, registerCaptureShortcut, unregisterCaptureShortcut } from "./capture-window"
+import { CAPTURE_ACTIVATION_HELPER, forwardCaptureActivation } from "./capture-activation"
 import { registerDirectoryPicker } from "./directory-picker"
 import { isAllowedExternalLink } from "./external-links"
 import { registerGpuRelease } from "./gpu-release"
@@ -47,6 +48,7 @@ function createWindow(route?: string) {
     webPreferences: secureWebPreferences,
   })
   mainWindow = window
+  resident?.send({ type: "main-window-opened" })
   trackMainWindowClose(window)
   window.on("closed", () => {
     if (mainWindow === window) mainWindow = null
@@ -91,7 +93,9 @@ function residentLost() {
   app.exit(1)
 }
 
-if (isSecretKeyExport()) {
+if (residentUrl && process.argv.includes(CAPTURE_ACTIVATION_HELPER)) {
+  forwardCaptureActivation()
+} else if (isSecretKeyExport()) {
   // Only hands the key to the resident process: no lock, window, tray, backend or updater.
   void app.whenReady()
     .then(() => exportSecretKey(app.getPath("userData")))
@@ -106,6 +110,10 @@ if (isSecretKeyExport()) {
   let openRequested = false
 
   app.on("second-instance", (_event, argv) => {
+    if (residentUrl && argv.includes(CAPTURE_ACTIVATION_HELPER)) {
+      focusCaptureWindow()
+      return
+    }
     if (argv.includes("--hidden")) return
     if (initialized) showMainWindow()
     else openRequested = true
@@ -120,6 +128,13 @@ if (isSecretKeyExport()) {
     // The resident process owns the API, the timer, the tray and the notifications: this is a window.
     if (residentUrl) resident = connectResident(createLineChannel(process.stdin, process.stdout), residentLost)
     resident?.onQuit(() => app.quit())
+    resident?.onOpenCapture((token) => {
+      if (isQuitting()) return false
+      openCaptureWindow(icon, token, () => {
+        if (!mainWindow || mainWindow.isDestroyed()) resident?.send({ type: "capture-closed" })
+      })
+      return true
+    })
     resident?.onOpen(({ route, activationToken }) => {
       // Lets the shell give the window the focus on Wayland.
       if (activationToken) process.env.XDG_ACTIVATION_TOKEN = activationToken
@@ -156,14 +171,17 @@ if (isSecretKeyExport()) {
     registerDirectoryPicker()
     registerAppLifecycle()
     registerUpdates()
-    if (residentUrl) {
-      ipcMain.handle("capture:get-shortcut", () => null)
-    } else {
+    const getShortcut = resident ? resident.getShortcut : registerCaptureShortcut(icon)
+    registerCaptureIpc(getShortcut)
+    if (!residentUrl) {
       registerGpuRelease()
-      registerCaptureShortcut(icon)
       void createTray(icon, showMainWindow)
+      app.on("will-quit", unregisterCaptureShortcut)
     }
-    if (!isHiddenStartup() || openRequested) showMainWindow(resident ? routeFromArguments(process.argv) : undefined)
+    const captureOnly = resident && process.argv.includes("--capture-only")
+    if (openRequested || (!captureOnly && !isHiddenStartup())) {
+      showMainWindow(resident ? routeFromArguments(process.argv) : undefined)
+    }
     initialized = true
 
     app.on("activate", () => {
@@ -176,5 +194,4 @@ if (isSecretKeyExport()) {
     backend = null
   })
 
-  app.on("will-quit", unregisterCaptureShortcut)
 }

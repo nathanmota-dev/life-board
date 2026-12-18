@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   isHiddenStartup: vi.fn(), keepInBackground: vi.fn(), isPomodoroActive: vi.fn(),
   registerLocale: vi.fn(), registerNotifications: vi.fn(), registerPomodoro: vi.fn(),
   registerStartupSettings: vi.fn(), registerCaptureShortcut: vi.fn(), unregisterCaptureShortcut: vi.fn(),
+  openCaptureWindow: vi.fn(), focusCaptureWindow: vi.fn(), registerCaptureIpc: vi.fn(),
   registerUpdates: vi.fn(), registerDirectoryPicker: vi.fn(), registerGpuRelease: vi.fn(),
   createTray: vi.fn(), loadWindowState: vi.fn(), applyChromiumSwitches: vi.fn(), createLineChannel: vi.fn(),
   isSecretKeyExport: vi.fn(), exportSecretKey: vi.fn(), exit: vi.fn(),
@@ -52,6 +53,9 @@ vi.mock("./line-channel", () => ({ createLineChannel: mocks.createLineChannel })
 vi.mock("./chromium-switches", () => ({ applyChromiumSwitches: mocks.applyChromiumSwitches }))
 vi.mock("../resources/icon.png?asset", () => ({ default: "/icon.png" }))
 vi.mock("./capture-window", () => ({
+  openCaptureWindow: mocks.openCaptureWindow,
+  focusCaptureWindow: mocks.focusCaptureWindow,
+  registerCaptureIpc: mocks.registerCaptureIpc,
   registerCaptureShortcut: mocks.registerCaptureShortcut,
   unregisterCaptureShortcut: mocks.unregisterCaptureShortcut,
 }))
@@ -99,6 +103,7 @@ beforeEach(() => {
 afterEach(() => {
   app.removeAllListeners()
   vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
 })
 
 function launchAgain(args: string[] = []) {
@@ -399,6 +404,7 @@ describe("secret key export", () => {
 function fakeResident() {
   const client = {
     channel: { name: "resident" }, send: vi.fn(), requestStartupSettings: vi.fn(), onOpen: vi.fn(), onQuit: vi.fn(),
+    getShortcut: vi.fn().mockResolvedValue(null), onOpenCapture: vi.fn(),
     expectFocus: vi.fn(), quitApp: vi.fn(),
   }
   mocks.connectResident.mockReturnValue(client)
@@ -415,7 +421,7 @@ describe("window of the resident process", () => {
     await ready()
     const invoke = (channel: string) => mocks.handle.mock.calls.find(([name]) => name === channel)?.[1]({})
     await expect(invoke("api:get-base-url")).resolves.toBe("http://127.0.0.1:4321")
-    expect(invoke("capture:get-shortcut")).toBeNull()
+    expect(mocks.registerCaptureIpc).toHaveBeenCalledExactlyOnceWith(resident.getShortcut)
     expect(createWindow).toHaveBeenCalledOnce()
     for (const owned of [
       mocks.openSecretKey, mocks.startBackend, mocks.createTray, mocks.registerCaptureShortcut, mocks.registerGpuRelease,
@@ -427,6 +433,27 @@ describe("window of the resident process", () => {
     expect(mocks.registerLocale).toHaveBeenCalledExactlyOnceWith(resident)
     expect(mocks.registerNotifications).toHaveBeenCalledExactlyOnceWith("/icon.png", expect.any(Function), resident)
     expect(mocks.registerStartupSettings).toHaveBeenCalledExactlyOnceWith("/tmp/life-board-test", resident)
+  })
+
+  it("starts with just capture and can open the main window afterwards", async () => {
+    vi.stubGlobal("process", Object.create(process, { argv: { value: [...process.argv, "--capture-only"] } }))
+    const resident = fakeResident()
+    await import("./main")
+    await ready()
+    expect(createWindow).not.toHaveBeenCalled()
+    const [openCapture] = resident.onOpenCapture.mock.calls[0] as [(token?: string) => boolean]
+    expect(openCapture("test-token")).toBe(true)
+    expect(mocks.openCaptureWindow).toHaveBeenCalledExactlyOnceWith("/icon.png", "test-token", expect.any(Function))
+    const [,, closed] = mocks.openCaptureWindow.mock.calls[0] as [string, string, () => void]
+    closed()
+    expect(resident.send).toHaveBeenCalledWith({ type: "capture-closed" })
+    expect(createWindow).not.toHaveBeenCalled()
+    launchAgain(["--capture-activation-helper"])
+    expect(mocks.focusCaptureWindow).toHaveBeenCalledOnce()
+    expect(createWindow).not.toHaveBeenCalled()
+    launchAgain()
+    expect(createWindow).toHaveBeenCalledOnce()
+    expect(resident.send).toHaveBeenCalledWith({ type: "main-window-opened" })
   })
 
   it("opens the first window on the route the resident process asked for", async () => {

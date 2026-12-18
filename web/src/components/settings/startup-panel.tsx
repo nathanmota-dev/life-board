@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next"
 import { Switch } from "@/components/ui/switch"
 import { Panel } from "@/components/workspace-ui"
 import { useStartupSettings } from "@/hooks/use-startup-settings"
+import { CaptureShortcutSetting } from "@/components/settings/capture-shortcut-setting"
 
 export function StartupPanel() {
   const { t } = useTranslation()
@@ -29,6 +30,7 @@ export function StartupPanel() {
             checked={settings?.keepInBackground ?? false} disabled={!settings || saving}
             onCheckedChange={(checked) => void update({ keepInBackground: checked })} />
         </div>
+        {available && <CaptureShortcutSetting />}
         {!available && <p className="text-sm text-muted-foreground">{t("settings.startup.desktopOnly")}</p>}
         {error && <p role="alert" className="text-sm text-destructive">{t(`settings.startup.${error}`)}</p>}
       </div>

@@ -49,8 +49,14 @@ pub enum Incoming {
         #[serde(default)]
         patch: Value,
     },
+    GetShortcut {
+        id: u64,
+    },
     /// The window got an `open`. One that ends without saying so may never have seen it.
     Opened,
+    CaptureOpened,
+    CaptureClosed,
+    MainWindowOpened,
     /// The window could not take the focus after an `open`.
     FocusRefused,
     /// Quit the whole app, not only the window.
@@ -67,6 +73,15 @@ pub enum Outgoing {
         route: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         activation_token: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    OpenCapture {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        activation_token: Option<String>,
+    },
+    Shortcut {
+        id: u64,
+        label: Option<String>,
     },
     /// The answer to a request (it carries its `id`), or the new settings.
     StartupSettings {
