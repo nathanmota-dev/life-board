@@ -88,10 +88,10 @@ jobs:
               cargo llvm-cov clean --workspace
               cargo llvm-cov --workspace --locked --no-report
               cargo llvm-cov clean --workspace
-              cargo build -p life-board-api --release --locked
+              cargo build -p life-board-api -p life-board-resident --release --locked
               ;;
             e2e)
-              cargo build -p life-board-api --locked --features e2e --target-dir target/e2e
+              cargo build -p life-board-api -p life-board-resident --locked --features e2e --target-dir target/e2e
               ;;
             quality)
               cargo llvm-cov clean --workspace

@@ -37,6 +37,8 @@ const en = {
   "secretKey.quit": "Quit",
   "resident.lost": "Life Board stopped",
   "resident.lostDetail": "The background process that keeps your data and the timer ended, so this window can't go on. Open Life Board again.",
+  "resident.alreadyRunning": "Life Board is already running",
+  "resident.alreadyRunningDetail": "Quit the previous version of Life Board from the tray before opening this one.",
 }
 
 const pt: Record<keyof typeof en, string> = {
@@ -70,6 +72,8 @@ const pt: Record<keyof typeof en, string> = {
   "secretKey.quit": "Sair",
   "resident.lost": "O Life Board parou",
   "resident.lostDetail": "O processo em segundo plano que guarda seus dados e o timer encerrou, então esta janela não pode continuar. Abra o Life Board de novo.",
+  "resident.alreadyRunning": "O Life Board já está em execução",
+  "resident.alreadyRunningDetail": "Feche a versão anterior do Life Board pela bandeja antes de abrir esta.",
 }
 
 export type MessageKey = keyof typeof en

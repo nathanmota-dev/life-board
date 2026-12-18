@@ -65,18 +65,23 @@ avança de forma controlada nos processos e janelas para testar o pomodoro.
 Os adaptadores em `e2e/support/` são carregados antes do entrypoint compilado e
 não entram no pacote de produção:
 
-- O backend real é compilado com a feature `e2e` em `target/e2e`, que nunca entra
-  no pacote: ela faz a API seguir o relógio dos testes e falar com servidores
-  locais (`e2e/support/github-server.cjs` no lugar de `api.github.com` e
-  `e2e/support/google-server.cjs`, via `LIFE_BOARD_E2E_GOOGLE_URL`, no lugar de
-  `oauth2.googleapis.com` e `www.googleapis.com`). A página de consentimento
-  continua em `accounts.google.com`: o teste lê essa URL de `globalThis.e2e.external`
-  e faz o papel do navegador, chamando o callback com um código fictício. O servidor
-  do Google lê `scenario.json` a cada listagem: com `google: "changed"`, um evento
-  some e outro muda de título, e com `google: "offline"` a conexão cai sem resposta.
-  O servidor também aceita `POST`, `PATCH` (com `If-Match`) e `DELETE` de eventos, e
-  registra cada chamada com seu `If-Match` e corpo. `LIFE_BOARD_E2E_GOOGLE_SYNC=off`
-  desliga a sincronização periódica da API; o envio das mudanças continua.
+- O backend real e o processo residente são compilados com a feature `e2e` em
+  `target/e2e`, que nunca entra no pacote: na API ela faz o relógio seguir a suíte e
+  falar com servidores locais (`e2e/support/github-server.cjs` no lugar de `api.github.com`
+  e `e2e/support/google-server.cjs`, via `LIFE_BOARD_E2E_GOOGLE_URL`, no lugar de
+  `oauth2.googleapis.com` e `www.googleapis.com`). No processo residente, a feature
+  `e2e` expõe um canal de teste em socket Unix (`LIFE_BOARD_E2E_CONTROL`) para ler e
+  acionar menu da bandeja, notificações registradas, atalho global, relógio e reinício,
+  enquanto o Playwright conecta via CDP (`--remote-debugging-port`) à janela Electron
+  aberta por ele (`e2e/resident-fixtures.ts` e `e2e/support/resident-window.cjs`).
+  A página de consentimento continua em `accounts.google.com`: o teste lê essa URL de
+  `globalThis.e2e.external` e faz o papel do navegador, chamando o callback com um
+  código fictício. O servidor do Google lê `scenario.json` a cada listagem: com
+  `google: "changed"`, um evento some e outro muda de título, e com `google: "offline"`
+  a conexão cai sem resposta. O servidor também aceita `POST`, `PATCH` (com `If-Match`)
+  e `DELETE` de eventos, e registra cada chamada com seu `If-Match` e corpo.
+  `LIFE_BOARD_E2E_GOOGLE_SYNC=off` desliga a sincronização periódica da API; o envio
+  das mudanças continua.
 - O timer do Pomodoro roda na API, e os comandos chegam a ela pelo stdin. Antes de
   avançar o relógio, `workspace.advance()` espera a resposta de todo comando já
   enviado (`globalThis.e2e.pomodoroSettled()`, em `e2e/support/main.cjs`), para que um
@@ -117,6 +122,7 @@ uma página exige atualizar esse inventário e seus testes funcionais.
 | `github` | Token inválido/válido, sincronização, categorias de PRs, issues, contribuições/repositórios, links, persistência e desconexão; vazio e recuperação de falha |
 | `google-calendar` | Cliente OAuth embutido (sem formulário de credenciais), conexão pelo navegador (callback com o mesmo `state`), conta exibida, segredos fora do banco em texto puro, reinício, desconexão com revogação; consentimento negado, cancelamento e callback atrasado; importação (evento com horário, de dia inteiro e duas ocorrências de uma série) nas visões de semana e mês, evento do Google sem arrastar nem editar, "Abrir no Google Agenda", mudança feita no Google (um evento removido e outro renomeado) e desconexão que mantém os eventos locais |
 | `pomodoro-desktop` | Controles, presets/durações, fases, pausas, som, auto start, conclusão/estatísticas, bandeja/notificação, janela oculta e som com pomodoro ativo, janela destruída e recriada pela bandeja, notificação e segunda instância, ciclos repetidos, tamanho da janela, encerramento; clima/fallback/erro |
+| `resident` | Processo residente no Linux: timer na bandeja sem janela, fechar/reabrir e 10 ciclos sem sobrar Electron, rota por notificação, captura rápida, inicialização/segundo plano, segunda execução, reinício com timer ativo, sair sem processos restantes e recuperação após queda forçada do Electron |
 | `updates` | Descoberta, atualizado/disponível, notas/link, progresso entre páginas, cancelamento, falhas de rede/integridade/permissão e reinício controlado preservando dados/timer |
 | `failure-states` | Falhas de leitura nas páginas com API, recuperação por recarga, carregamento pendente e gravações malsucedidas preservando rascunho/progresso |
 

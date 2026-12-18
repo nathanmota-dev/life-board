@@ -1,6 +1,6 @@
-//! MVP of the resident process: API, tray and pomodoro in one small binary.
+//! The Linux resident process: API, tray, timer, shortcut and update checks in one small binary.
 //! Electron (`life-board-window`, next to this binary) runs only while a window is open.
-//! Linux only. Nothing ships it yet; see `docs/plano-processo-leve.md`.
+//! Linux only; other systems build a stub. See `docs/arquitetura.md`.
 
 #[cfg(target_os = "linux")]
 mod linux;

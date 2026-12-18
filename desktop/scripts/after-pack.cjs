@@ -24,35 +24,43 @@ function isTargetBinary(path, platform, arch) {
 
 const BACKEND_TARGETS = { "linux-x64": "life-board-api", "win32-x64": "life-board-api.exe", "darwin-x64": "life-board-api", "darwin-arm64": "life-board-api" }
 
-/** Throws unless `resourcesDir` has an executable API binary for the target. */
-function checkPackagedResources(resourcesDir, platform, arch) {
-  const name = BACKEND_TARGETS[`${platform}-${arch}`]
-  if (!name) throw new Error(`Unsupported package target ${platform}-${arch}.`)
-
-  const binary = join(resourcesDir, "bin", name)
-  if (!existsSync(binary)) throw new Error(`Missing API binary at ${binary}. Run cargo build --release first.`)
-  if (!statSync(binary).isFile()) throw new Error(`The API binary at ${binary} is not a file.`)
+/** Throws unless `binary` exists, is executable on POSIX and matches `platform`-`arch`. */
+function checkBinary(binary, label, platform, arch, missingHint) {
+  if (!existsSync(binary)) throw new Error(`Missing ${label} at ${binary}.${missingHint ? ` ${missingHint}` : ""}`)
+  if (!statSync(binary).isFile()) throw new Error(`The ${label} at ${binary} is not a file.`)
   // Windows has no execute bit; a package from there can't be checked for one.
   if (platform !== "win32" && process.platform !== "win32") {
     try {
       accessSync(binary, constants.X_OK)
     } catch {
-      throw new Error(`The API binary at ${binary} is not executable.`)
+      throw new Error(`The ${label} at ${binary} is not executable.`)
     }
   }
   if (!isTargetBinary(binary, platform, arch)) {
-    throw new Error(`The API binary doesn't match ${platform}-${arch}. Package on a matching ${platform} ${arch} machine.`)
+    throw new Error(`The ${label} doesn't match ${platform}-${arch}. Package on a matching ${platform} ${arch} machine.`)
   }
+}
+
+/** Throws unless `resourcesDir` has an executable API binary for the target. */
+function checkPackagedResources(resourcesDir, platform, arch) {
+  const name = BACKEND_TARGETS[`${platform}-${arch}`]
+  if (!name) throw new Error(`Unsupported package target ${platform}-${arch}.`)
+
+  checkBinary(join(resourcesDir, "bin", name), "API binary", platform, arch, "Run cargo build --release first.")
   return `${platform}-${arch}`
 }
 
 /** The resident process takes the main executable's name and starts Electron itself. */
 function installResident(appOutDir, executableName, releaseDir) {
   const resident = join(releaseDir, "life-board-app")
-  if (!existsSync(resident)) throw new Error(`Missing resident binary at ${resident}. Run cargo build -p life-board-resident --release first.`)
+  checkBinary(resident, "resident binary", "linux", "x64", "Run cargo build -p life-board-resident --release first.")
   const main = join(appOutDir, executableName)
-  renameSync(main, join(appOutDir, "life-board-window"))
+  checkBinary(main, "window binary", "linux", "x64")
+  const windowBinary = join(appOutDir, "life-board-window")
+  renameSync(main, windowBinary)
   copyFileSync(resident, main)
+  checkBinary(main, "resident binary", "linux", "x64")
+  checkBinary(windowBinary, "window binary", "linux", "x64")
 }
 
 async function afterPack(context) {
@@ -64,11 +72,10 @@ async function afterPack(context) {
     require("./macos-package.cjs").checkMacPackage(join(context.appOutDir, `${name}.app`), arch, name)
   }
   console.log(`  • checked API binary  target=${target}`)
-  // Opt-in: the MVP uses a separate profile, so a normal package must never include it.
-  if (target === "linux-x64" && process.env.LIFE_BOARD_RESIDENT === "1") {
+  if (target === "linux-x64") {
     installResident(context.appOutDir, context.packager.executableName, join(context.packager.projectDir, "target", "release"))
     writeFileSync(join(context.packager.getResourcesDir(context.appOutDir), "resident-version"), `${context.packager.appInfo.version}\n`)
-    console.log("  • installed the resident process  (MVP)")
+    console.log("  • installed the resident process")
   }
 }
 

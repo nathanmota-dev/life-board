@@ -10,9 +10,11 @@ npm install
 npm run dev
 ```
 
-O comando abre o Electron, compila e inicia o backend Rust e habilita a atualização
-automática da interface. Alterações em `desktop/` reiniciam o Electron.
-As dependências de `web/` são instaladas pelo workspace npm da raiz.
+O comando abre o Electron como processo principal, compila e inicia o backend Rust e
+habilita a atualização automática da interface. Alterações em `desktop/` reiniciam o
+Electron. O processo residente (`src-tauri/crates/resident`) é usado nos pacotes Linux
+(`npm run package:linux`); no desenvolvimento local o Electron segue como processo
+principal. As dependências de `web/` são instaladas pelo workspace npm da raiz.
 
 As execuções locais (`dev` e `start`) usam `--no-sandbox` para desabilitar o sandbox do
 Chromium para funcionar em ambientes com restrições do AppArmor. O isolamento
@@ -80,9 +82,12 @@ real, em segundo plano pelo Xvfb, com dados e chaveiro temporários. A suíte ro
 em PRs para `main` e `release/**` e bloqueia o empacotamento de releases em caso de falha. Veja
 [Testes E2E](e2e.md) para dependências Linux, comandos, matriz de cobertura e debug.
 
-`npm run package:linux` gera AppImage e DEB Linux com metadados de atualização.
-`desktop/scripts/packaging.test.ts` cobre a verificação do binário da API, os nomes
-dos pacotes, a assinatura do macOS e a escolha do ZIP do macOS pelo updater.
+`npm run package:linux` compila a API e o processo residente (`life-board-resident`) e
+gera AppImage e DEB Linux com `life-board-app` (residente), `life-board-window`
+(Electron) e metadados de atualização.
+`desktop/scripts/packaging.test.ts` cobre a verificação do binário da API, dos dois
+executáveis Linux, dos nomes dos pacotes, da assinatura do macOS e da escolha do ZIP
+do macOS pelo updater.
 `desktop/scripts/release-checks.test.ts` cobre a validação da tag, do feed, dos
 checksums, da proveniência de `build-info.json` e dos arquivos enviados usada pelos
 workflows de build/release. `desktop/scripts/release-compose.test.ts` cobre a release

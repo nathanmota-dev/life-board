@@ -1,11 +1,10 @@
-//! The MVP's own profile. It never touches the installed app's data.
+//! Profile folder and command-line arguments of the resident process.
 
-use std::ffi::{OsStr, OsString};
-use std::io::{Error, ErrorKind};
+use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const REAL_PROFILE: &str = "life-board-app";
-const MVP_PROFILE: &str = "life-board-app-mvp";
+const DEFAULT_PROFILE: &str = "life-board-app";
 /// The MVP's plain-text key, replaced by `secret.key.enc` and the keyring copy.
 const MVP_KEY_FILE: &str = "mvp.key";
 
@@ -33,23 +32,11 @@ impl Args {
     }
 }
 
-/// Creates the profile folder and refuses the installed app's one, also through a symlink.
+/// Creates the profile folder (`~/.config/life-board-app` by default) and returns its canonical path.
 pub fn prepare(requested: Option<PathBuf>, config: &Path) -> std::io::Result<PathBuf> {
-    let profile = requested.unwrap_or_else(|| config.join(MVP_PROFILE));
-    if profile.file_name() == Some(OsStr::new(REAL_PROFILE)) {
-        return Err(refused());
-    }
+    let profile = requested.unwrap_or_else(|| config.join(DEFAULT_PROFILE));
     std::fs::create_dir_all(&profile)?;
-    let profile = profile.canonicalize()?;
-    let real = config.join(REAL_PROFILE);
-    if profile.file_name() == Some(OsStr::new(REAL_PROFILE)) || real.canonicalize().is_ok_and(|real| real == profile) {
-        return Err(refused());
-    }
-    Ok(profile)
-}
-
-fn refused() -> Error {
-    Error::new(ErrorKind::PermissionDenied, "the MVP refuses to run on the installed app's profile")
+    profile.canonicalize()
 }
 
 /// Deletes the plain-text key the MVP left behind; the keyring now protects the key.
@@ -64,20 +51,24 @@ pub fn remove_mvp_key(profile: &Path) {
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
+    use std::ffi::OsStr;
+
     use super::*;
 
     #[test]
-    fn refuses_the_installed_profile() {
+    fn uses_the_real_profile_by_default_and_canonicalizes_custom_paths() {
         let config = tempfile::tempdir().expect("temp dir");
-        let real = config.path().join(REAL_PROFILE);
-        std::fs::create_dir(&real).expect("real profile");
+        let default = prepare(None, config.path()).expect("default profile");
+        assert_eq!(default.file_name(), Some(OsStr::new(DEFAULT_PROFILE)));
+        assert_eq!(default, config.path().join(DEFAULT_PROFILE).canonicalize().expect("canonical"));
+
         let link = config.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).expect("symlink");
-        for path in [real.clone(), real.join("../life-board-app"), link, real.join(".")] {
-            assert!(prepare(Some(path.clone()), config.path()).is_err(), "{path:?}");
-        }
-        let profile = prepare(None, config.path()).expect("MVP profile");
-        assert_eq!(profile.file_name(), Some(OsStr::new(MVP_PROFILE)));
+        std::os::unix::fs::symlink(&default, &link).expect("symlink");
+        assert_eq!(prepare(Some(link), config.path()).expect("symlink"), default);
+
+        let custom = config.path().join("other");
+        let prepared = prepare(Some(custom.clone()), config.path()).expect("custom");
+        assert_eq!(prepared, custom.canonicalize().expect("canonical custom"));
     }
 
     #[test]

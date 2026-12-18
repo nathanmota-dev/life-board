@@ -183,7 +183,7 @@ impl Desktop {
 
     /// The profile that a run without `--user-data-dir` uses.
     fn default_profile(&self) -> PathBuf {
-        self.dir.path().join(".config/life-board-app-mvp")
+        self.dir.path().join(".config/life-board-app")
     }
 
     /// Puts a player in `PATH`, so the resident process plays the chime itself.
@@ -329,7 +329,7 @@ fn prepare_update(desktop: &Desktop) -> PathBuf {
 read -r unused && exit 1
 [[ -z $APPIMAGE && -z $APPDIR && -z $LIFE_BOARD_RESIDENT_URL ]] || exit 2
 [[ ! -d $TEST_DIR/window.lock ]] || exit 3
-compgen -G "$TEST_DIR/life-board-mvp-*.sock" >/dev/null && exit 4
+compgen -G "$TEST_DIR/life-board-*.sock" >/dev/null && exit 4
 printf '%s\n' "$@" >"$TEST_DIR/relaunch-args"
 for arg; do case $arg in --user-data-dir=*) profile=${arg#--user-data-dir=};; esac; done
 cat "$profile/pomodoro-update.json" >"$TEST_DIR/snapshot-seen-by-new-app"
@@ -520,7 +520,7 @@ fn the_window_controls_the_same_timer_as_the_tray() {
     );
     desktop.wait_for_label(&resident, "Pause");
     let saved =
-        std::fs::read_to_string(desktop.dir.path().join(".config/life-board-app-mvp/pomodoro.json")).expect("saved");
+        std::fs::read_to_string(desktop.dir.path().join(".config/life-board-app/pomodoro.json")).expect("saved");
     assert!(saved.contains(r#""settings":{"focusMinutes":25"#), "{saved}");
     desktop.click(&resident, "Quit");
     assert!(exit(&mut resident).success());
@@ -531,7 +531,7 @@ fn opens_the_window_on_a_normal_start_and_stops_on_sigterm() {
     let desktop = Desktop::new();
     let mut resident = spawn(&mut desktop.command());
     let window = until("the window", || desktop.windows().pop());
-    let profile = desktop.dir.path().join(".config/life-board-app-mvp");
+    let profile = desktop.dir.path().join(".config/life-board-app");
     assert!(window.contains(&format!(" --user-data-dir={} ", profile.display())));
     desktop.wait_for_label(&resident, "Quit");
     let pid = rustix::process::Pid::from_child(&resident);
@@ -552,11 +552,33 @@ fn stays_in_the_tray_when_the_window_cannot_start() {
 }
 
 #[test]
-fn refuses_to_start_on_the_installed_profile() {
+fn refuses_a_profile_held_by_an_older_electron_but_recovers_from_a_stale_lock() {
     let desktop = Desktop::new();
-    let real = desktop.dir.path().join(".config/life-board-app");
+    let notifications = FakeNotifications::start(&desktop.address);
+    let real = desktop.default_profile();
+    std::fs::create_dir_all(&real).expect("profile");
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").expect("hostname").trim().to_owned();
+    let lock = real.join("SingletonLock");
+    std::os::unix::fs::symlink(format!("{host}-{}", std::process::id()), &lock).expect("active lock");
+
     assert!(!exit(&mut desktop.run_on(&real, &["--hidden"])).success());
-    assert!(!real.exists());
+    let call = until("conflict notification", || notifications.calls().first().cloned());
+    assert_eq!(call.summary, "Life Board is already running");
+    assert!(call.body.contains("previous version"));
+    assert!(!real.join("life-board.db").exists() && !real.join("secret.key.enc").exists());
+    assert!(desktop.windows().is_empty());
+
+    // A stale lock left behind by a crashed 1.5.x does not block the resident process.
+    let mut short = Command::new("/bin/true").spawn().expect("short process");
+    let dead_pid = short.id();
+    let _ = short.wait().expect("reap");
+    std::fs::remove_file(&lock).expect("remove active lock");
+    std::os::unix::fs::symlink(format!("{host}-{dead_pid}"), &lock).expect("stale lock");
+
+    let mut resident = desktop.run_on(&real, &["--hidden"]);
+    desktop.click(&resident, "Quit");
+    assert!(exit(&mut resident).success());
+    assert!(real.join("life-board.db").exists());
 }
 
 /// The keyring item's secret: the SHA-256 of `secret.key.enc`, then the key.

@@ -40,6 +40,8 @@ pub enum Closed {
 
 struct Running {
     generation: u64,
+    #[cfg(feature = "e2e")]
+    pid: Option<u32>,
     writer: UnboundedSender<String>,
     kill: Option<oneshot::Sender<()>>,
     gone: watch::Receiver<bool>,
@@ -139,6 +141,16 @@ impl Window {
     /// The generation of the live window, if any.
     pub fn current(&self) -> Option<u64> {
         self.running.as_ref().filter(|running| !*running.gone.borrow()).map(|running| running.generation)
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn pid(&self) -> Option<u32> {
+        self.running.as_ref().filter(|running| !*running.gone.borrow()).and_then(|running| running.pid)
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn generation(&self) -> u64 {
+        self.generations
     }
 
     /// Writes `line` to the window of `generation`, if it is still the open one.
@@ -274,6 +286,8 @@ impl Window {
     fn attach(&mut self, mut child: Child, capture_only: bool) {
         self.generations += 1;
         let generation = self.generations;
+        #[cfg(feature = "e2e")]
+        let pid = child.id();
         let (writer, lines) = unbounded_channel();
         let (gone_sender, gone) = watch::channel(false);
         let (kill, killed) = oneshot::channel();
@@ -297,6 +311,8 @@ impl Window {
         tokio::spawn(wait_for_exit(child, killed, generation, self.events.clone(), gone_sender, reader));
         self.running = Some(Running {
             generation,
+            #[cfg(feature = "e2e")]
+            pid,
             writer,
             kill: Some(kill),
             gone,

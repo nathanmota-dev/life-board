@@ -1,11 +1,15 @@
 [package]
 name = "life-board-resident"
 version = "0.1.0"
-description = "MVP: keeps the API, the tray and the pomodoro alive without Electron"
+description = "Keeps the API, tray, pomodoro, shortcut and updates alive on Linux without Electron"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[features]
+# Test-only: exposes tray, notifications, shortcut and clock to Playwright. Never packaged.
+e2e = ["life-board-api/e2e"]
 
 [[bin]]
 name = "life-board-app"

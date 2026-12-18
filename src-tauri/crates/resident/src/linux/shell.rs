@@ -54,6 +54,8 @@ pub struct Shell {
     chime: Chime,
     /// Notifications wait in line, so they appear in the order they were asked for.
     notifications: Option<UnboundedSender<Notification>>,
+    #[cfg(feature = "e2e")]
+    e2e: Option<super::e2e::Channel>,
 }
 
 impl Shell {
@@ -75,7 +77,30 @@ impl Shell {
             });
             queue
         });
-        Self { language, timer: pomodoro.state(), window, pomodoro, profile, startup, chime, notifications }
+        Self {
+            language,
+            timer: pomodoro.state(),
+            window,
+            pomodoro,
+            profile,
+            startup,
+            chime,
+            notifications,
+            #[cfg(feature = "e2e")]
+            e2e: None,
+        }
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn set_e2e(&mut self, channel: Option<super::e2e::Channel>) {
+        self.e2e = channel;
+    }
+
+    #[cfg(feature = "e2e")]
+    pub fn close_e2e(&mut self) {
+        if let Some(channel) = self.e2e.take() {
+            channel.close();
+        }
     }
 
     pub async fn run(
@@ -90,6 +115,7 @@ impl Shell {
         let mut terminate = signal(SignalKind::terminate())?;
         let mut interrupt = signal(SignalKind::interrupt())?;
         let handoff = loop {
+            let running = self.timer.status == Status::Running;
             let flow = tokio::select! {
                 request = events.actions.recv() => match request {
                     Some(action) => self.action(action).await,
@@ -119,8 +145,28 @@ impl Shell {
                     Some(event) => self.window_event(event, shortcut),
                     None => Flow::Quit,
                 },
+                e2e_request = next_e2e_request(self) => match e2e_request {
+                    #[cfg(feature = "e2e")]
+                    Some(request) if matches!(request.command, super::e2e::Command::Restart) => {
+                        match self.e2e_restart(&relaunch).await {
+                            Ok(handoff) => {
+                                let _ = request.reply.send(super::e2e::Reply::ok());
+                                break Some(handoff);
+                            }
+                            Err(error) => {
+                                let _ = request.reply.send(super::e2e::Reply::err(error));
+                                Flow::Continue
+                            }
+                        }
+                    }
+                    #[cfg(feature = "e2e")]
+                    Some(request) => self.handle_e2e(request, &view, shortcut, &mut events.timer).await,
+                    #[cfg(not(feature = "e2e"))]
+                    Some(()) => Flow::Continue,
+                    None => Flow::Continue,
+                },
                 // Redraws the time left; the service completes the phase.
-                () = tokio::time::sleep(Duration::from_secs(1)), if self.timer.status == Status::Running => Flow::Continue,
+                () = tokio::time::sleep(Duration::from_secs(1)), if running => Flow::Continue,
                 _ = terminate.recv() => Flow::Quit,
                 _ = interrupt.recv() => Flow::Quit,
             };
@@ -162,7 +208,7 @@ impl Shell {
 
     /// The end of a phase: the sound, and a notification that opens the Pomodoro screen. The
     /// sound is played here, so the window never has to be open for it.
-    fn completed(&self, completion: Completion) {
+    fn completed(&mut self, completion: Completion) {
         let (title, body) = locale::completion(self.language, completion.phase, &self.timer);
         let sound_file = if completion.sound { self.chime.play().map(ToOwned::to_owned) } else { None };
         // Silent unless the notification service is the one to play the file.
@@ -170,14 +216,18 @@ impl Shell {
         self.notify(Notification { title, body, route: Some(POMODORO_ROUTE.into()), silent, sound_file });
     }
 
-    fn notify(&self, notification: Notification) {
+    fn notify(&mut self, notification: Notification) {
+        #[cfg(feature = "e2e")]
+        if let Some(channel) = &mut self.e2e {
+            channel.record_notification(&notification);
+        }
         match &self.notifications {
             Some(queue) => drop(queue.send(notification)),
             None => tracing::warn!("no notification service on the session bus"),
         }
     }
 
-    fn updates_checked(&self, checked: Checked) {
+    fn updates_checked(&mut self, checked: Checked) {
         if let Some(generation) = self.window.current() {
             let mut replied = false;
             for (_, id) in checked.requests.iter().filter(|(request_generation, _)| *request_generation == generation) {
@@ -271,6 +321,98 @@ impl Shell {
         };
         self.window.send(generation, answer.line());
     }
+
+    #[cfg(feature = "e2e")]
+    async fn handle_e2e(
+        &mut self,
+        request: super::e2e::Request,
+        view: &View,
+        shortcut: &Shortcut,
+        timer_events: &mut broadcast::Receiver<Event>,
+    ) -> Flow {
+        use super::e2e::{Command as E2eCommand, MenuSnapshot, Reply};
+        match request.command {
+            E2eCommand::Status => {
+                let menu = super::tray::menu_entries(view)
+                    .into_iter()
+                    .map(|(label, enabled, _)| MenuSnapshot { label, enabled })
+                    .collect();
+                let response = self
+                    .e2e
+                    .as_ref()
+                    .map(|channel| channel.status(self.window.pid(), self.window.generation(), shortcut.label(), menu))
+                    .unwrap_or_else(|| Reply::err("no e2e channel"));
+                let _ = request.reply.send(response);
+                Flow::Continue
+            }
+            E2eCommand::MenuClick { label } => {
+                let found = super::tray::menu_entries(view)
+                    .into_iter()
+                    .find(|(item_label, enabled, _)| *enabled && item_label == &label)
+                    .and_then(|(_, _, action)| action);
+                let Some(action) = found else {
+                    let _ = request.reply.send(Reply::err(format!("missing tray action: {label}")));
+                    return Flow::Continue;
+                };
+                let flow = self.action(action).await;
+                while let Ok(event) = timer_events.try_recv() {
+                    let _ = self.timer_event(Ok(event));
+                }
+                let _ = request.reply.send(Reply::ok());
+                flow
+            }
+            E2eCommand::NotificationClick { id } => {
+                let route = self.e2e.as_ref().and_then(|channel| channel.notification_route(id));
+                let Some(route) = route else {
+                    let _ = request.reply.send(Reply::err(format!("unknown notification: {id}")));
+                    return Flow::Continue;
+                };
+                let flow = self.action(Action::Open { route, activation_token: None }).await;
+                let _ = request.reply.send(Reply::ok());
+                flow
+            }
+            E2eCommand::ShortcutTrigger => {
+                let flow = self.action(Action::Capture { activation_token: None }).await;
+                let _ = request.reply.send(Reply::ok());
+                flow
+            }
+            E2eCommand::ClockAdvance => {
+                if let Err(error) = self.pomodoro.tick().await {
+                    let _ = request.reply.send(Reply::err(error.to_string()));
+                    return Flow::Continue;
+                }
+                while let Ok(event) = timer_events.try_recv() {
+                    let _ = self.timer_event(Ok(event));
+                }
+                let _ = request.reply.send(Reply::ok());
+                Flow::Continue
+            }
+            E2eCommand::Restart => Flow::Continue,
+        }
+    }
+
+    #[cfg(feature = "e2e")]
+    async fn e2e_restart(&mut self, relaunch: &Relaunch<'_>) -> Result<Handoff, &'static str> {
+        if let Some(generation) = self.window.current() {
+            return begin_restart(relaunch, &self.pomodoro, &mut self.window, generation).await;
+        }
+        let handoff = relaunch.restart.ok_or("installation")?.prepare(relaunch.socket).map_err(|_| "installation")?;
+        self.pomodoro.preserve_for_update().await.map_err(|_| "storage")?;
+        Ok(handoff)
+    }
+}
+
+#[cfg(feature = "e2e")]
+async fn next_e2e_request(shell: &mut Shell) -> Option<super::e2e::Request> {
+    match &mut shell.e2e {
+        Some(channel) => channel.next().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(not(feature = "e2e"))]
+async fn next_e2e_request(_shell: &mut Shell) -> Option<()> {
+    std::future::pending().await
 }
 
 /// Announces a new release; a click opens the updates tab of Settings.

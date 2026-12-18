@@ -19,14 +19,13 @@ execução empacotada, verifica sem bloquear a abertura. Depois, verifica a cada
 sistema operacional enquanto o aplicativo está fechado. Uma verificação vencida
 acontece na próxima abertura.
 
-No Linux, o pacote experimental gerado por `npm run package:linux:resident`
-usa o processo residente para consultar `latest-linux.yml` por HTTPS, com limite
-de 256 KiB e 30 segundos. Ele verifica mesmo com a janela fechada e anuncia cada
-nova versão uma vez. A aba **Atualizações** lê o histórico salvo e pede ao
-residente a verificação manual pelo canal de controle em stdin/stdout. A
-verificação manual compartilha uma consulta automática em andamento. Somente o
-residente grava `updates.json` nesse modo. O Electron continua responsável pelo
-download, pela verificação do pacote e pela instalação.
+No Linux, os pacotes DEB e AppImage usam o processo residente para consultar
+`latest-linux.yml` por HTTPS, com limite de 256 KiB e 30 segundos. Ele verifica mesmo
+com a janela fechada e anuncia cada nova versão uma vez. A aba **Atualizações** lê o
+histórico salvo e pede ao residente a verificação manual pelo canal de controle em
+stdin/stdout. A verificação manual compartilha uma consulta automática em andamento.
+Somente o residente grava `updates.json` nesse modo. O Electron continua responsável
+pelo download, pela verificação do pacote e pela instalação.
 
 `userData/updates.json` guarda tentativas e sucessos separadamente, o próximo
 horário, a versão anunciada e a última versão disponível. A gravação usa arquivo
@@ -226,14 +225,14 @@ python3 -m http.server 8957 --bind 127.0.0.1 --directory /tmp/life-board-test/0.
 
 ### Processo residente no Linux
 
-O modo experimental continua restrito a `~/.config/life-board-app-mvp` ou a um
-perfil de teste indicado por `--user-data-dir`. Para testar a passagem da 1.5.1,
-copie o perfil da versão anterior para outro diretório e inicie a 1.5.1 com
-`--user-data-dir=/caminho/da/copia`. Use a mesma cópia nas duas versões.
+O processo residente usa o perfil padrão (`~/.config/life-board-app`) ou um perfil de
+teste indicado por `--user-data-dir`. Para testar a passagem da 1.5.1 sem tocar no
+perfil pessoal, copie o perfil da versão anterior para outro diretório e inicie a 1.5.1
+com `--user-data-dir=/caminho/da/copia`. Use a mesma cópia nas duas versões.
 
-Em um ambiente descartável, teste a passagem da 1.5.1 para um pacote residente
-e desse pacote para uma versão residente mais nova, em cada formato. Use
-`LIFE_BOARD_RESIDENT=1` para os pacotes alvo na configuração temporária acima e
+Em um ambiente descartável, teste a passagem da 1.5.1 para o novo pacote residente
+e desse pacote para uma versão residente mais nova, em cada formato. Gere os pacotes
+alvo normalmente com `npm run package:linux` na configuração temporária acima e
 sirva o feed genérico por HTTPS, com certificado confiável no ambiente de teste.
 O residente lê o mesmo `app-update.yml` do pacote que o Electron. Mantenha o
 AppImage no caminho de instalação e instale o DEB somente numa VM ou num

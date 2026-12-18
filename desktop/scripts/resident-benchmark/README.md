@@ -7,7 +7,7 @@ pessoal próprios. Nada aparece no desktop real. Exige GNOME Shell, `gnome-keyri
 PyGObject e uma GPU NVIDIA (`nvidia-smi`).
 
 ```bash
-npm run package:linux:resident
+npm run package:linux
 tools=desktop/scripts/resident-benchmark
 work=release/resident-benchmark   # ignorada pelo Git; recebe a cópia dos dados
 mkdir -p $work

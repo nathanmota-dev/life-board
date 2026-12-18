@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { parse, stringify } from "yaml"
-import { BUILD_INFO, CHECKSUMS, FEED, checkAssets, checkTag, checkUploaded, releaseFiles, writeBuildInfo } from "./release-checks.mts"
+import { BUILD_INFO, CHECKSUMS, FEED, checkAssets, checkDebContents, checkTag, checkUploaded, releaseFiles, writeBuildInfo } from "./release-checks.mts"
 import { selectUpdate } from "../src/update-driver"
 
 const directories: string[] = []
@@ -231,5 +231,34 @@ describe("uploaded release", () => {
     expect(() => checkUploaded(dir, names, assets.slice(1))).toThrow("exactly")
     expect(() => checkUploaded(dir, names, [...assets, { name: "extra.zip", size: 1 }])).toThrow("exactly")
     expect(() => checkUploaded(dir, names, assets.map((asset) => ({ ...asset, size: asset.size + 1 })))).toThrow("size")
+  })
+})
+
+describe("Linux DEB executable check", () => {
+  const validListing = [
+    "drwxr-xr-x root/root         0 2026-12-18 12:00 ./opt/Life Board/",
+    "-rwxr-xr-x root/root   6000000 2026-12-18 12:00 ./opt/Life Board/life-board-app",
+    "-rwxr-xr-x root/root 170000000 2026-12-18 12:00 ./opt/Life Board/life-board-window",
+    "-rwxr-xr-x root/root   5000000 2026-12-18 12:00 ./opt/Life Board/resources/bin/life-board-api",
+    "-rw-r--r-- root/root         6 2026-12-18 12:00 ./opt/Life Board/resources/resident-version",
+  ].join("\n")
+
+  it("accepts a DEB listing with both executables, the API binary and resident-version", () => {
+    expect(() => checkDebContents(validListing)).not.toThrow()
+  })
+
+  it.each([
+    "./opt/Life Board/life-board-app",
+    "./opt/Life Board/life-board-window",
+    "./opt/Life Board/resources/bin/life-board-api",
+    "./opt/Life Board/resources/resident-version",
+  ])("rejects a DEB listing missing %s", (entry) => {
+    const missing = validListing.split("\n").filter((line) => !line.endsWith(entry)).join("\n")
+    expect(() => checkDebContents(missing)).toThrow(`missing ${entry}`)
+  })
+
+  it("rejects a non-executable resident or window binary", () => {
+    const nonExec = validListing.replace("-rwxr-xr-x root/root 170000000", "-rw-r--r-- root/root 170000000")
+    expect(() => checkDebContents(nonExec)).toThrow("not executable")
   })
 })

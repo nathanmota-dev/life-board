@@ -23,6 +23,9 @@ Não há pacotes ARM, Snap, Flatpak ou RPM publicados.
   a biblioteca sozinha não fornece um chaveiro desbloqueado.
 - Para instalar atualizações do DEB pelo app, um agente de autorização do PolicyKit
   na sessão (os desktops GNOME e KDE já incluem). O DEB depende de `pkexec`.
+- Para o som de conclusão do Pomodoro com a janela fechada, o DEB recomenda
+  `pipewire-bin` (`pw-play`) ou `pulseaudio-utils` (`paplay`); sem nenhum dos dois, a
+  notificação envia o arquivo de áudio pelo hint `sound-file`.
 
 ## Instalar o DEB
 
@@ -36,7 +39,9 @@ sudo apt install ./life-board_1.0.0_amd64.deb
 O `./` é necessário: ele indica um arquivo local e faz o APT instalar também as
 dependências. O pacote se chama `life-board` e instala:
 
-- o app em `/opt/Life Board/`, com o comando `life-board-app` em `/usr/bin`;
+- o app em `/opt/Life Board/`, com o processo residente `life-board-app` (linkado em
+  `/usr/bin/life-board-app`) e o binário do Electron `life-board-window` (aberto só
+  enquanto há janela);
 - o atalho `/usr/share/applications/life-board-app.desktop` e o ícone `life-board-app`;
 - um perfil do AppArmor para o sandbox do Chromium no Ubuntu 24.04 ou superior.
 
@@ -92,6 +97,10 @@ também a cópia dos dados. A situação dos testes de upgrade está na
 
 Os dois formatos usam a mesma pasta de dados, `~/.config/life-board-app/`: banco
 `life-board.db`, uploads, chave criptografada `secret.key.enc` e preferências.
+O processo residente mantém exatamente os mesmos arquivos e formatos da versão 1.5.x,
+então reinstalar a versão anterior continua abrindo o mesmo perfil. Antes de abrir o
+banco, o processo residente verifica se uma versão 1.5.x ainda está aberta no mesmo
+perfil; se estiver, avisa para fechá-la pela bandeja antes de abrir a nova.
 Se você escolheu outra pasta para os uploads em Configurações > Arquivos, eles
 ficam em `<pasta>/life-board-app/uploads`. Inclua essa pasta nos seus backups.
 A chave só pode ser aberta pelo chaveiro da sessão em que foi criada. As migrations

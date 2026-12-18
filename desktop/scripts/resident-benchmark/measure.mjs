@@ -1,7 +1,7 @@
 // measure.mjs <label> <AppImage> <profile template> <work dir> [--fast]
 // Runs inside session.sh. The same steps for both versions; results go to <work>/<label>.json.
 import { execFileSync, spawn } from "node:child_process"
-import { cpSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 
 const [label, image, template, work, mode] = process.argv.slice(2)
@@ -116,7 +116,12 @@ async function closeFromMain() {
   await sleep(1000)
   inspector.close()
 }
-const isResident = (pid) => { try { return label === "mvp" && readlinkSync(`/proc/${pid}/exe`).endsWith("/life-board-app") } catch { return true } }
+const isResident = (pid) => {
+  try {
+    const exe = readlinkSync(`/proc/${pid}/exe`)
+    return exe.endsWith("/life-board-app") && existsSync(join(dirname(exe), "life-board-window"))
+  } catch { return true }
+}
 
 async function visitScreens(page) {
   const links = await page.evaluate("[...new Set([...document.querySelectorAll('a[href]')].map(a => a.getAttribute('href')).filter(h => h.includes('#/')))]")

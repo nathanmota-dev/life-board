@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { MacUpdater } from "electron-updater/out/MacUpdater"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { parse } from "yaml"
@@ -12,7 +12,9 @@ type AfterPack = {
   installResident: (appOutDir: string, executableName: string, releaseDir: string) => void
   default: (context: unknown) => Promise<void>
 }
-const { BACKEND_TARGETS, checkPackagedResources, default: afterPack, installResident } = createRequire(import.meta.url)("./after-pack.cjs") as AfterPack
+const require = createRequire(import.meta.url)
+const { BACKEND_TARGETS, checkPackagedResources, default: afterPack, installResident } = require("./after-pack.cjs") as AfterPack
+const { createPackage } = require("@electron/asar") as { createPackage: (source: string, destination: string) => Promise<void> }
 
 // Exposes the pinned updater's own (protected) arch filter.
 class MacFeed extends MacUpdater {
@@ -100,15 +102,17 @@ describe("afterPack API binary check", () => {
   })
 })
 
-describe("resident process (MVP)", () => {
+describe("resident process packaging", () => {
   let root: string
   let out: string
-  const read = (name: string) => readFileSync(join(out, name), "utf8")
-  const pack = () => afterPack({
-    arch: 1, electronPlatformName: "linux", appOutDir: out,
+  const electronBinary = Buffer.concat([elf(), Buffer.from("electron")])
+  const residentBinary = Buffer.concat([elf(), Buffer.from("resident")])
+  const readBytes = (name: string) => readFileSync(join(out, name))
+  const pack = (electronPlatformName = "linux", arch = 1) => afterPack({
+    arch, electronPlatformName, appOutDir: out,
     packager: {
-      executableName: "life-board-app", projectDir: root, appInfo: { version: "2.3.4" },
-      getResourcesDir: (dir: string) => join(dir, "resources"),
+      executableName: "life-board-app", projectDir: root, appInfo: { version: "2.3.4", productFilename: "Life Board" },
+      getResourcesDir: (dir: string) => electronPlatformName === "darwin" ? join(dir, "Life Board.app", "Contents", "Resources") : join(dir, "resources"),
     },
   })
 
@@ -118,8 +122,8 @@ describe("resident process (MVP)", () => {
     mkdirSync(join(out, "resources", "bin"), { recursive: true })
     mkdirSync(join(root, "target", "release"), { recursive: true })
     writeFileSync(join(out, "resources", "bin", "life-board-api"), elf(), { mode: 0o755 })
-    writeFileSync(join(out, "life-board-app"), "electron")
-    writeFileSync(join(root, "target", "release", "life-board-app"), "resident")
+    writeFileSync(join(out, "life-board-app"), electronBinary, { mode: 0o755 })
+    writeFileSync(join(root, "target", "release", "life-board-app"), residentBinary, { mode: 0o755 })
     vi.spyOn(console, "log").mockImplementation(() => {})
   })
   afterEach(() => {
@@ -128,25 +132,71 @@ describe("resident process (MVP)", () => {
     rmSync(root, { recursive: true, force: true })
   })
 
-  it.runIf(process.platform === "linux").each([undefined, "", "0"])("stays out of normal packages (LIFE_BOARD_RESIDENT=%s)", async (value) => {
-    vi.stubEnv("LIFE_BOARD_RESIDENT", value)
+  it.runIf(process.platform === "linux")("installs both x64 executables by default on Linux", async () => {
     await pack()
-    expect(read("life-board-app")).toBe("electron")
+    expect(readBytes("life-board-app")).toEqual(residentBinary)
+    expect(readBytes("life-board-window")).toEqual(electronBinary)
+    expect(readFileSync(join(out, "resources", "resident-version"), "utf8")).toBe("2.3.4\n")
+  })
+
+  it("leaves the package untouched without the resident binary", () => {
+    expect(() => installResident(out, "life-board-app", join(root, "missing"))).toThrow("Missing resident binary")
+    expect(readBytes("life-board-app")).toEqual(electronBinary)
+    expect(existsSync(join(out, "life-board-window"))).toBe(false)
+  })
+
+  it("refuses a resident binary for another CPU and leaves the package untouched", () => {
+    writeFileSync(join(root, "target", "release", "life-board-app"), elf(0xb7), { mode: 0o755 })
+    expect(() => installResident(out, "life-board-app", join(root, "target", "release"))).toThrow("doesn't match linux-x64")
+    expect(readBytes("life-board-app")).toEqual(electronBinary)
+    expect(existsSync(join(out, "life-board-window"))).toBe(false)
+  })
+
+  it.skipIf(process.platform === "win32")("refuses a resident binary without the execute bit", () => {
+    chmodSync(join(root, "target", "release", "life-board-app"), 0o644)
+    expect(() => installResident(out, "life-board-app", join(root, "target", "release"))).toThrow("not executable")
+    expect(readBytes("life-board-app")).toEqual(electronBinary)
+  })
+
+  async function writeAsar(destination: string) {
+    const source = join(root, "asar-source")
+    for (const [path, content] of [
+      ["package.json", JSON.stringify({ name: "life-board-app", main: "./out/main/index.js" })],
+      ["out/main/index.js", 'app.setAppUserModelId("dev.nathanmota.lifeboard")'],
+      ["out/preload/index.js", "preload"],
+      ["out/renderer/index.html", "renderer"],
+    ]) {
+      mkdirSync(dirname(join(source, path)), { recursive: true })
+      writeFileSync(join(source, path), content)
+    }
+    await createPackage(source, destination)
+  }
+
+  it("leaves Windows packages without the resident process", async () => {
+    writeFileSync(join(out, "resources", "bin", "life-board-api.exe"), pe())
+    writeFileSync(join(out, "Life Board.exe"), pe())
+    await writeAsar(join(out, "resources", "app.asar"))
+    await pack("win32", 1)
     expect(existsSync(join(out, "life-board-window"))).toBe(false)
     expect(existsSync(join(out, "resources", "resident-version"))).toBe(false)
   })
 
-  it.runIf(process.platform === "linux")("takes the main executable's name when asked to", async () => {
-    vi.stubEnv("LIFE_BOARD_RESIDENT", "1")
-    await pack()
-    expect(read("life-board-app")).toBe("resident")
-    expect(read("life-board-window")).toBe("electron")
-    expect(read("resources/resident-version")).toBe("2.3.4\n")
-  })
-
-  it("leaves the package untouched without its binary", () => {
-    expect(() => installResident(out, "life-board-app", join(root, "missing"))).toThrow("Missing resident binary")
-    expect(read("life-board-app")).toBe("electron")
+  it.each([["x64", 1, 0x01000007], ["arm64", 3, 0x0100000c]] as const)("leaves macOS %s packages without the resident process", async (_label, arch, cpu) => {
+    const appDir = join(out, "Life Board.app", "Contents")
+    for (const relative of [
+      "MacOS/Life Board",
+      "Frameworks/Electron Framework.framework/Versions/A/Electron Framework",
+      ...["", " (GPU)", " (Plugin)", " (Renderer)"].map((suffix) => `Frameworks/Life Board Helper${suffix}.app/Contents/MacOS/Life Board Helper${suffix}`),
+      "Resources/bin/life-board-api",
+    ]) {
+      const targetPath = join(appDir, relative)
+      mkdirSync(dirname(targetPath), { recursive: true })
+      writeFileSync(targetPath, macho(cpu), { mode: 0o755 })
+    }
+    await writeAsar(join(appDir, "Resources", "app.asar"))
+    await pack("darwin", arch)
+    expect(existsSync(join(out, "life-board-window"))).toBe(false)
+    expect(existsSync(join(appDir, "Resources", "resident-version"))).toBe(false)
   })
 })
 
@@ -160,7 +210,11 @@ describe("package contract", () => {
     expect(name(config.linux.artifactName, "x86_64", "AppImage")).toBe("life-board-1.1.0-x86_64.AppImage")
     expect(name(config.deb.artifactName, "amd64", "deb")).toBe("life-board_1.1.0_amd64.deb")
     expect(config.deb.packageName).toBe("life-board")
+    expect(config.deb.recommends).toContain("pipewire-bin | pulseaudio-utils")
+    expect(scripts.package).toContain("cargo build -p life-board-api -p life-board-resident --release --locked")
+    expect(scripts["package:linux"]).toContain("cargo build -p life-board-api -p life-board-resident --release --locked")
     expect(scripts["package:linux"]).toContain("--linux AppImage deb --x64 --publish never")
+    expect(scripts["package:linux:resident"]).toBeUndefined()
   })
 
   it.each([

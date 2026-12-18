@@ -18,8 +18,9 @@ Os caminhos abaixo são relativos à raiz do repositório.
   estado recebido para a bandeja e as regras da janela, repassa os comandos das
   janelas e da bandeja e mostra a notificação ao fim de cada fase.
 - `desktop/src/resident.ts`: cliente do processo residente (veja
-  [Processo residente e janela](#processo-residente-e-janela)). Só existe no pacote
-  opt-in do Linux; nos demais, o Electron segue como processo principal.
+  [Processo residente e janela](#processo-residente-e-janela)). É usado por padrão nos
+  pacotes Linux; no desenvolvimento (`npm run dev`), Windows e macOS, o Electron segue
+  como processo principal.
 - `src-tauri/crates/api/`: backend em Rust + SQLite (veja [Backend](backend.md)).
 - `src-tauri/crates/resident/`: processo residente do Linux, com API, timer, bandeja,
   notificações, som, regras de janela e opções de inicialização.
@@ -61,12 +62,14 @@ removidos. Excluir é permanente: a pasta, tudo dentro dela e os arquivos.
 
 ## Processo residente e janela
 
-Só no pacote gerado por `npm run package:linux:resident` (`LIFE_BOARD_RESIDENT=1`): o
-executável principal é o processo residente em Rust (`life-board-app`), e o Electron vira
-`life-board-window`, que roda **apenas enquanto há uma janela aberta**. O pacote normal,
-o Windows e o macOS continuam com o Electron como processo principal. Enquanto não
-houver a fase 6 do [plano](plano-processo-leve.md), o residente recusa o perfil real e usa
-`~/.config/life-board-app-mvp` ou o `--user-data-dir` informado.
+Nos pacotes Linux (DEB e AppImage gerados por `npm run package:linux`), o executável
+principal é o processo residente em Rust (`life-board-app`), e o Electron vira
+`life-board-window`, que roda **apenas enquanto há uma janela aberta**. Ele usa o perfil
+real (`~/.config/life-board-app`, ou o `--user-data-dir` informado) e verifica antes de
+abrir o banco se uma instância anterior (1.5.x) do Electron mantém o bloqueio
+`SingletonLock` ativo; se sim, avisa o usuário e encerra sem tocar nos dados (bloqueios
+órfãos de uma queda anterior são ignorados). O desenvolvimento local (`npm run dev`),
+o Windows e o macOS continuam com o Electron como processo principal.
 
 | Parte | Quem cuida |
 | --- | --- |
