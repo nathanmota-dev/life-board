@@ -69,6 +69,12 @@ const MESSAGES: &[(&str, &str, &str)] = &[
         "Version {{version}} is available. Open Settings → Updates to download it.",
         "A versão {{version}} está disponível. Abra Configurações → Atualizações para baixar.",
     ),
+    ("resident.alreadyRunning", "Life Board is already running", "O Life Board já está em execução"),
+    (
+        "resident.alreadyRunningDetail",
+        "Quit the previous version of Life Board from the tray before opening this one.",
+        "Feche a versão anterior do Life Board pela bandeja antes de abrir esta.",
+    ),
 ];
 
 /// `locale.ts`'s `t`: the text for `key`, with each `{{name}}` replaced. Unknown names become empty.

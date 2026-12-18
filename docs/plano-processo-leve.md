@@ -2,13 +2,12 @@
 
 [← Guia da documentação](guide.md)
 
-Status em 15/12/2026: a fase 0 passou em todos os critérios medidos
-([resultados](processo-leve-resultados.md)). Falta o teste na sessão real. A fase 1 foi
-feita: o timer roda na API em todos os sistemas. A fase 2 (chave dos segredos) também
-está feita. A fase 3 (bandeja, notificações, som e janelas) foi implementada; faltam as
-checagens na sessão real. A fase 4 leva o atalho de captura ao processo residente.
-As fases 5 e 6 não começaram. O processo residente continua disponível no AppImage
-opt-in.
+Status em 18/12/2026: as fases 0 a 6 foram implementadas. O processo residente é agora
+o padrão nos pacotes Linux (`npm run package:linux`), usando o perfil real
+(`~/.config/life-board-app`) com detecção de instância anterior (1.5.x), canal de teste
+`e2e` e suíte Playwright dedicada (`e2e/resident.spec.ts`). Restam as validações manuais
+em sessão real GNOME Wayland, medições do candidato de release com `resident-benchmark`
+e a execução completa dos workflows de E2E e empacotamento no CI.
 
 ## Objetivo
 
@@ -205,14 +204,20 @@ Detalhes em [Arquitetura](arquitetura.md#processo-residente-e-janela).
   versões residentes, em AppImage e DEB, seguindo o
   [roteiro com pacotes controlados](atualizacoes.md#processo-residente-no-linux).
 
-### Fase 6: empacotamento, testes e ativação (3 a 4 dias)
+### Fase 6: empacotamento, testes e ativação (implementada)
 
-- `after-pack.cjs` troca os executáveis e valida os dois.
-- Atualizar a suíte E2E. Hoje ela lê bandeja, notificações e atalho de dentro do
-  Electron; no novo modo, usa um canal de teste no binário com a feature `e2e`.
-- Atualizar `smoke-deb.sh`, `release-checks.mts` e a documentação.
-- Ativar por padrão no Linux e remover a variável.
-- Rodar a verificação completa do `AGENTS.md`.
+- [x] `after-pack.cjs` instala o processo residente por padrão em `linux-x64` e valida
+  ambos os executáveis (`life-board-app` e `life-board-window`) como ELF x64 executáveis.
+- [x] Perfil real (`~/.config/life-board-app`) ativado por padrão, com proteção contra
+  execução simultânea com a 1.5.x (`SingletonLock`/`SingletonSocket`, ignorando bloqueios
+  órfãos de queda).
+- [x] Canal de teste sob a feature `e2e` (`LIFE_BOARD_E2E_CONTROL`) e suíte Playwright
+  dedicada em `e2e/resident.spec.ts` (mantendo a suíte atual do Electron intacta).
+- [x] `smoke-deb.sh`, `release-checks.mts`, `desktop/electron-builder.yml`
+  (`pipewire-bin | pulseaudio-utils`), `ci-cache.yml`, `build-linux.yml` e documentação
+  atualizados; `LIFE_BOARD_RESIDENT` e `package:linux:resident` removidos.
+- [ ] Validações finais em sessão real GNOME Wayland, medição com `resident-benchmark`
+  contra a 1.5.1 e workflows de E2E/empacotamento no CI.
 
 **Total estimado das fases 1 a 6: 13 a 19 dias de trabalho.**
 
@@ -230,9 +235,9 @@ Detalhes em [Arquitetura](arquitetura.md#processo-residente-e-janela).
 
 ## Como voltar atrás
 
-Até a fase 6, basta não definir `LIFE_BOARD_RESIDENT`. Depois dela, reinstalar a versão
-anterior funciona porque o banco, `pomodoro.json` e `secret.key.enc` mantêm local e
-formato.
+Reinstalar a versão anterior (1.5.x) continua funcionando porque o banco, `pomodoro.json`,
+`pomodoro-update.json`, `startup-settings.json`, `updates.json` e `secret.key.enc`
+mantêm local e formato.
 
 ## Critérios de aceite
 

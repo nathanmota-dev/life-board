@@ -1,4 +1,6 @@
 mod control;
+#[cfg(feature = "e2e")]
+mod e2e;
 mod icon;
 mod instance;
 mod lifecycle;
@@ -77,6 +79,27 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
             None
         }
     };
+    if instance::electron_holding_profile(&profile) {
+        let language = locale::load(&profile).unwrap_or_else(Language::of_system);
+        let title = locale::t(language, "resident.alreadyRunning", &[]);
+        let body = locale::t(language, "resident.alreadyRunningDetail", &[]);
+        if let Some(connection) = bus {
+            let (actions, _requests) = unbounded_channel();
+            if let Ok(notifier) = Notifier::new(connection, actions).await {
+                notifier
+                    .show(notification::Notification {
+                        title: title.clone(),
+                        body: body.clone(),
+                        route: None,
+                        silent: false,
+                        sound_file: None,
+                    })
+                    .await;
+            }
+        }
+        let _ = std::fs::remove_file(socket);
+        return Err(format!("{title}: {body}").into());
+    }
     let keyring = SecretService::new(bus.clone());
     let binary = std::env::current_exe()?;
     let window_binary = binary.with_file_name(WINDOW_BINARY);
@@ -133,6 +156,8 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
         Window::new(window_binary, server.url.clone(), profile.clone(), args.rest, pomodoro.clone());
     let mut shell =
         Shell::new(language, pomodoro.clone(), profile, startup, Chime::prepare(&runtime_dir), notifier, window);
+    #[cfg(feature = "e2e")]
+    shell.set_e2e(e2e::Channel::start_from_env(server.url.clone())?);
 
     let view = View::new(&shell.timer, now_ms(), shell.language);
     // The tray host may only show up after login; ksni registers again when it does.
@@ -150,6 +175,8 @@ async fn run(started: Instant) -> Result<(), Box<dyn Error>> {
     let relaunch = Relaunch { restart: restart.as_ref(), socket: &socket };
     let handoff = shell.run(&tray, view, events, updates, &shortcut, relaunch).await?;
 
+    #[cfg(feature = "e2e")]
+    shell.close_e2e();
     shortcut.close().await;
     shell.window.close().await;
     tray.shutdown().await;

@@ -61,6 +61,8 @@ enum Request {
     UpdateSettings(Value, oneshot::Sender<State>),
     PreserveUpdate(oneshot::Sender<Result<State, PomodoroError>>),
     CancelUpdate(oneshot::Sender<Result<State, PomodoroError>>),
+    #[cfg(feature = "e2e")]
+    Tick(oneshot::Sender<State>),
     Stop,
 }
 
@@ -116,6 +118,12 @@ impl PomodoroService {
     /// A failed native handoff must not resume an obsolete timer on an ordinary launch.
     pub async fn cancel_update(&self) -> Result<State, PomodoroError> {
         self.ask(Request::CancelUpdate).await?
+    }
+
+    /// Evaluates the timer against the test clock right away.
+    #[cfg(feature = "e2e")]
+    pub async fn tick(&self) -> Result<State, PomodoroError> {
+        self.ask(Request::Tick).await
     }
 
     /// Stops the service; the files keep the last saved state.
@@ -202,6 +210,11 @@ impl Actor {
                     _ => Ok(self.state.clone()),
                 };
                 let _ = reply.send(removed);
+            }
+            #[cfg(feature = "e2e")]
+            Request::Tick(reply) => {
+                self.tick().await;
+                let _ = reply.send(self.state.clone());
             }
             Request::Stop => {}
         }

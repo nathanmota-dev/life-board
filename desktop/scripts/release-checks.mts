@@ -89,6 +89,45 @@ export function releaseFiles(version: string) {
   return { deb: `life-board_${version}_amd64.deb`, appImage: `life-board-${version}-x86_64.AppImage` }
 }
 
+const DEB_MAGIC = "!<arch>\n"
+const REQUIRED_DEB_EXECUTABLES = [
+  "./opt/Life Board/life-board-app",
+  "./opt/Life Board/life-board-window",
+  "./opt/Life Board/resources/bin/life-board-api",
+]
+const REQUIRED_DEB_FILES = ["./opt/Life Board/resources/resident-version"]
+
+/** Parses `dpkg-deb --contents` output and verifies both Linux executables and resident metadata. */
+export function checkDebContents(contents: string) {
+  const entries = new Map<string, string>()
+  for (const line of contents.split(/\r?\n/)) {
+    const match = /^([dlcbps-][rwxstST-]{9})\s+\S+\s+\d+\s+\S+\s+\S+\s+(.+)$/.exec(line.trim())
+    if (!match) continue
+    const [, mode, rawPath] = match
+    const path = rawPath.split(" -> ")[0]
+    entries.set(path, mode)
+  }
+  for (const path of REQUIRED_DEB_EXECUTABLES) {
+    const mode = entries.get(path)
+    if (!mode) throw new Error(`DEB package is missing ${path}.`)
+    if (!mode.startsWith("-") || !mode.includes("x")) throw new Error(`DEB entry ${path} is not executable (${mode}).`)
+  }
+  for (const path of REQUIRED_DEB_FILES) {
+    const mode = entries.get(path)
+    if (!mode || !mode.startsWith("-")) throw new Error(`DEB package is missing ${path}.`)
+  }
+}
+
+export function checkDebPackage(debPath: string) {
+  const contents = execFileSync("dpkg-deb", ["--contents", debPath], { encoding: "utf8" })
+  checkDebContents(contents)
+}
+
+function isRealDebArchive(path: string) {
+  const header = readFileSync(path).subarray(0, DEB_MAGIC.length).toString("latin1")
+  return header === DEB_MAGIC
+}
+
 /** Only `vX.Y.Z` tags that exactly match package.json may publish. */
 export function checkTag(tag: string, version: string) {
   if (!STABLE_TAG.test(tag)) throw new Error(`Tag ${tag} is not a stable vMAJOR.MINOR.PATCH version.`)
@@ -124,6 +163,10 @@ export async function checkAssets(dir: string, version: string, target?: string,
   }
   if (hasBuildInfo) checkBuildInfo(JSON.parse(readFileSync(join(dir, BUILD_INFO), "utf8")), version, target ?? "linux-x64", provenance ?? checkoutProvenance())
   await checkFeed(dir, feedName, version, Object.values(expected))
+  if (targetOs === "linux" && process.platform === "linux" && "deb" in expected) {
+    const debPath = join(dir, expected.deb)
+    if (isRealDebArchive(debPath)) checkDebPackage(debPath)
+  }
 
   if (windows) {
     const info = JSON.parse(readFileSync(join(dir, SIGNING_INFO), "utf8"))
@@ -372,10 +415,14 @@ async function main([command, ...args]: string[]) {
     checkBuildOutputs(JSON.parse(process.env.BUILDS ?? "{}"), version, checkoutProvenance(), (args[0] ?? "all") as ReleaseScope)
     console.log(`All builds match ${version}.`)
   } else if (command === "compose") console.log((await composeRelease(args[0], args[1], version, checkoutProvenance(), (args[2] ?? "all") as ReleaseScope)).join("\n"))
+  else if (command === "deb") {
+    checkDebPackage(args[0] ?? "")
+    console.log(`DEB package executables verified: ${args[0]}`)
+  }
   else if (command === "draft-action") console.log(draftAction(args[0] ?? "", args[1] ?? ""))
   else {
     throw new Error("Usage: release-checks.mts tag <tag> | build-info <dir> <target> | assets <dir> [target|all|linux] | uploaded <dir> <assets.json> [target|all|linux]"
-      + " | builds [all|linux] | compose <artifacts> <out> [all|linux] | draft-action <tag> <true|false|missing>")
+      + " | builds [all|linux] | compose <artifacts> <out> [all|linux] | deb <path> | draft-action <tag> <true|false|missing>")
   }
 }
 

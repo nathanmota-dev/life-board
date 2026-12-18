@@ -107,8 +107,8 @@ estatísticas de um novo dia, que também viram em qualquer comando. Com a featu
 
 ## Chave dos segredos no processo residente
 
-O processo residente (`src-tauri/crates/resident`, só no Linux e só no pacote de
-`npm run package:linux:resident`) inicia a API antes de existir qualquer Electron, então
+O processo residente (`src-tauri/crates/resident`, empacotado por padrão no Linux em
+`npm run package:linux`) inicia a API antes de existir qualquer Electron, então
 precisa da chave sozinho. O `secret.key.enc` continua sendo a fonte da verdade: só o
 Electron cria, lê ou redefine esse arquivo, e a versão anterior continua abrindo o perfil.
 

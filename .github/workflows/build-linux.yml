@@ -152,12 +152,14 @@ jobs:
           dpkg-deb --info "$deb"
           test "$(dpkg-deb --field "$deb" Package Version Architecture)" = "$(printf 'Package: life-board\nVersion: %s\nArchitecture: amd64' "$(node -p 'require("./package.json").version')")"
           contents=$(dpkg-deb --contents "$deb")
-          for path in "./opt/Life Board/life-board-app" "./opt/Life Board/resources/app.asar" \
-            "./opt/Life Board/resources/app-update.yml" "./opt/Life Board/resources/package-type" \
+          for path in "./opt/Life Board/life-board-app" "./opt/Life Board/life-board-window" \
+            "./opt/Life Board/resources/app.asar" "./opt/Life Board/resources/app-update.yml" \
+            "./opt/Life Board/resources/package-type" "./opt/Life Board/resources/resident-version" \
             "./opt/Life Board/resources/bin/life-board-api" \
             ./usr/share/applications/life-board-app.desktop ./usr/share/icons/hicolor/1024x1024/apps/life-board-app.png; do
             grep -qF " $path" <<<"$contents" || { echo "::error::Missing $path"; exit 1; }
           done
+          node desktop/scripts/release-checks.mts deb "$deb"
           if grep -q 'app.asar.unpacked/node_modules' <<<"$contents"; then echo "::error::The package still ships native Node modules"; exit 1; fi
 
       - name: Install DEB and smoke test

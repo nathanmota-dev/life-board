@@ -10,12 +10,20 @@ fi
 
 # Chromium picks its keyring from the desktop; headless sessions would get "basic".
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-GNOME}"
+runtime_created=""
+if [ -z "${XDG_RUNTIME_DIR:-}" ] || [ ! -d "${XDG_RUNTIME_DIR}" ]; then
+  runtime_created=$(mktemp -d)
+  chmod 700 "$runtime_created"
+  export XDG_RUNTIME_DIR="$runtime_created"
+fi
 log=$(mktemp)
 cleanup() {
   status=$?
   if [ "$status" -ne 0 ]; then cat "$log" >&2; fi
   pkill -f "/opt/Life Board/life-board-app" || true
+  pkill -f "/opt/Life Board/life-board-window" || true
   rm -f "$log"
+  if [ -n "$runtime_created" ]; then rm -rf "$runtime_created"; fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -24,7 +32,7 @@ echo smoke | gnome-keyring-daemon --unlock --components=secrets >/dev/null
 xvfb-run -a life-board-app >"$log" 2>&1 &
 
 for _ in $(seq 1 60); do
-  grep -q "API ouvindo" "$log" && break
+  grep -qE "API ouvindo|api ready" "$log" && break
   sleep 1
 done
 url=$(grep -o "http://127.0.0.1:[0-9]*" "$log" | head -1 || true)
@@ -35,9 +43,13 @@ fi
 
 curl -fsS "$url/api/health"
 echo
+resident="/opt/Life Board/life-board-app"
+window="/opt/Life Board/life-board-window"
 binary="/opt/Life Board/resources/bin/life-board-api"
+test -x "$resident"
+test -x "$window"
 test -x "$binary"
-pgrep -f "$binary" >/dev/null
+pgrep -f "$resident" >/dev/null || pgrep -f "$binary" >/dev/null
 test -s "$data/secret.key.enc"
 test -s "$data/life-board.db"
 echo "Smoke test passed: $url"

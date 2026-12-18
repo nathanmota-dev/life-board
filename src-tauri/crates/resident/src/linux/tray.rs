@@ -14,6 +14,7 @@ const BREAK_COLOR: [u8; 3] = [0x34, 0xC7, 0x59];
 const RING_STEPS: i64 = 60;
 const POMODORO_ROUTE: &str = "/pomodoro";
 
+#[derive(Debug, Clone)]
 pub enum Action {
     /// Opens the window, at `route` or on its first screen.
     Open {
@@ -25,6 +26,48 @@ pub enum Action {
     },
     Timer(Command),
     Quit,
+}
+
+enum Entry {
+    Separator,
+    Item { label: String, enabled: bool, action: Option<Action> },
+}
+
+fn entries(view: &View) -> Vec<Entry> {
+    let language = view.language;
+    let toggle = match view.status {
+        Status::Idle => "tray.start",
+        Status::Running => "tray.pause",
+        Status::Paused => "tray.resume",
+    };
+    let item = |key: &str, enabled: bool, action: Action| Entry::Item {
+        label: t(language, key, &[]),
+        enabled,
+        action: Some(action),
+    };
+    vec![
+        Entry::Item { label: view.label.clone(), enabled: false, action: None },
+        Entry::Separator,
+        item(toggle, true, Action::Timer(Command::Toggle)),
+        item("tray.skip", true, Action::Timer(Command::Skip)),
+        item("tray.reset", view.status != Status::Idle, Action::Timer(Command::Reset)),
+        Entry::Separator,
+        item("tray.openPomodoro", true, Action::Open { route: Some(POMODORO_ROUTE.into()), activation_token: None }),
+        item("tray.open", true, Action::Open { route: None, activation_token: None }),
+        Entry::Separator,
+        item("tray.quit", true, Action::Quit),
+    ]
+}
+
+#[cfg(feature = "e2e")]
+pub fn menu_entries(view: &View) -> Vec<(String, bool, Option<Action>)> {
+    entries(view)
+        .into_iter()
+        .filter_map(|entry| match entry {
+            Entry::Separator => None,
+            Entry::Item { label, enabled, action } => Some((label, enabled, action)),
+        })
+        .collect()
 }
 
 /// What the tray shows of the shared timer. It is republished over D-Bus only when this changes.
@@ -100,38 +143,23 @@ impl Tray for AppTray {
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
-        let language = self.view.language;
-        let toggle = match self.view.status {
-            Status::Idle => "tray.start",
-            Status::Running => "tray.pause",
-            Status::Paused => "tray.resume",
-        };
-        let timer = |key: &str, enabled: bool, command: Command| -> MenuItem<Self> {
-            let activate = move |tray: &mut Self| drop(tray.actions.send(Action::Timer(command)));
-            StandardItem { label: t(language, key, &[]), enabled, activate: Box::new(activate), ..Default::default() }
-                .into()
-        };
-        let open = |key: &str, route: Option<&'static str>| -> MenuItem<Self> {
-            let activate = move |tray: &mut Self| tray.open(route);
-            StandardItem { label: t(language, key, &[]), activate: Box::new(activate), ..Default::default() }.into()
-        };
-        vec![
-            StandardItem { label: self.view.label.clone(), enabled: false, ..Default::default() }.into(),
-            MenuItem::Separator,
-            timer(toggle, true, Command::Toggle),
-            timer("tray.skip", true, Command::Skip),
-            timer("tray.reset", self.view.status != Status::Idle, Command::Reset),
-            MenuItem::Separator,
-            open("tray.openPomodoro", Some(POMODORO_ROUTE)),
-            open("tray.open", None),
-            MenuItem::Separator,
-            StandardItem {
-                label: t(language, "tray.quit", &[]),
-                activate: Box::new(|tray: &mut Self| drop(tray.actions.send(Action::Quit))),
-                ..Default::default()
-            }
-            .into(),
-        ]
+        entries(&self.view)
+            .into_iter()
+            .map(|entry| match entry {
+                Entry::Separator => MenuItem::Separator,
+                Entry::Item { label, enabled, action: None } => {
+                    StandardItem { label, enabled, ..Default::default() }.into()
+                }
+                Entry::Item { label, enabled, action: Some(Action::Open { route, .. }) } => {
+                    let activate = move |tray: &mut Self| tray.open(route.as_deref());
+                    StandardItem { label, enabled, activate: Box::new(activate), ..Default::default() }.into()
+                }
+                Entry::Item { label, enabled, action: Some(action) } => {
+                    let activate = move |tray: &mut Self| drop(tray.actions.send(action.clone()));
+                    StandardItem { label, enabled, activate: Box::new(activate), ..Default::default() }.into()
+                }
+            })
+            .collect()
     }
 }
 

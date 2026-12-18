@@ -96,3 +96,4 @@ deb:
   recommends:
     - libappindicator3-1 | libayatana-appindicator3-1
     - gnome-keyring | kwalletmanager | kwallet6
+    - pipewire-bin | pulseaudio-utils
