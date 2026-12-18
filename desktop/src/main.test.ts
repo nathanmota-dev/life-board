@@ -10,11 +10,13 @@ const mocks = vi.hoisted(() => ({
   registerUpdates: vi.fn(), registerDirectoryPicker: vi.fn(), registerGpuRelease: vi.fn(),
   createTray: vi.fn(), loadWindowState: vi.fn(), applyChromiumSwitches: vi.fn(), createLineChannel: vi.fn(),
   isSecretKeyExport: vi.fn(), exportSecretKey: vi.fn(), exit: vi.fn(),
+  connectResident: vi.fn(), routeFromArguments: vi.fn(), showErrorBox: vi.fn(),
 }))
 
 class MockWindow extends EventEmitter {
   isDestroyed = vi.fn(() => false)
   isMinimized = vi.fn(() => false)
+  isFocused = vi.fn(() => true)
   restore = vi.fn()
   show = vi.fn()
   hide = vi.fn()
@@ -43,6 +45,7 @@ vi.mock("electron", () => ({
   app, BrowserWindow: createWindow,
   ipcMain: { handle: mocks.handle },
   shell: { openExternal: vi.fn() },
+  dialog: { showErrorBox: mocks.showErrorBox },
 }))
 vi.mock("./backend", () => ({ startBackend: mocks.startBackend }))
 vi.mock("./line-channel", () => ({ createLineChannel: mocks.createLineChannel }))
@@ -54,7 +57,8 @@ vi.mock("./capture-window", () => ({
 }))
 vi.mock("./directory-picker", () => ({ registerDirectoryPicker: mocks.registerDirectoryPicker }))
 vi.mock("./gpu-release", () => ({ registerGpuRelease: mocks.registerGpuRelease }))
-vi.mock("./locale", () => ({ registerLocale: mocks.registerLocale }))
+vi.mock("./locale", () => ({ registerLocale: mocks.registerLocale, t: (key: string) => key }))
+vi.mock("./resident", () => ({ connectResident: mocks.connectResident, routeFromArguments: mocks.routeFromArguments }))
 vi.mock("./login-item", () => ({ isHiddenStartup: mocks.isHiddenStartup }))
 vi.mock("./notifications", () => ({ registerNotifications: mocks.registerNotifications }))
 vi.mock("./pomodoro", () => ({ registerPomodoro: mocks.registerPomodoro, isPomodoroActive: mocks.isPomodoroActive }))
@@ -392,9 +396,21 @@ describe("secret key export", () => {
   })
 })
 
+function fakeResident() {
+  const client = {
+    channel: { name: "resident" }, send: vi.fn(), requestStartupSettings: vi.fn(), onOpen: vi.fn(), onQuit: vi.fn(),
+    expectFocus: vi.fn(), quitApp: vi.fn(),
+  }
+  mocks.connectResident.mockReturnValue(client)
+  mocks.createLineChannel.mockReturnValue({ name: "stdio" })
+  return client
+}
+
 describe("window of the resident process", () => {
+  beforeEach(() => vi.stubEnv("LIFE_BOARD_RESIDENT_URL", "http://127.0.0.1:4321"))
+
   it("uses its API and leaves the key, backend, tray and shortcut to it", async () => {
-    vi.stubEnv("LIFE_BOARD_RESIDENT_URL", "http://127.0.0.1:4321")
+    const resident = fakeResident()
     await import("./main")
     await ready()
     const invoke = (channel: string) => mocks.handle.mock.calls.find(([name]) => name === channel)?.[1]({})
@@ -404,9 +420,79 @@ describe("window of the resident process", () => {
     for (const owned of [
       mocks.openSecretKey, mocks.startBackend, mocks.createTray, mocks.registerCaptureShortcut, mocks.registerGpuRelease,
     ]) expect(owned).not.toHaveBeenCalled()
-    // The resident process owns the timer and its notification; this process only relays them.
+    // The resident process owns the timer, the notifications, the language and the startup options.
     expect(mocks.createLineChannel).toHaveBeenCalledExactlyOnceWith(process.stdin, process.stdout)
-    expect(mocks.registerPomodoro).toHaveBeenCalledExactlyOnceWith(mocks.createLineChannel.mock.results[0].value, { notify: false })
+    expect(mocks.connectResident).toHaveBeenCalledExactlyOnceWith({ name: "stdio" }, expect.any(Function))
+    expect(mocks.registerPomodoro).toHaveBeenCalledExactlyOnceWith(resident.channel, { notify: false })
+    expect(mocks.registerLocale).toHaveBeenCalledExactlyOnceWith(resident)
+    expect(mocks.registerNotifications).toHaveBeenCalledExactlyOnceWith("/icon.png", expect.any(Function), resident)
+    expect(mocks.registerStartupSettings).toHaveBeenCalledExactlyOnceWith("/tmp/life-board-test", resident)
+  })
+
+  it("opens the first window on the route the resident process asked for", async () => {
+    fakeResident()
+    mocks.routeFromArguments.mockReturnValue("/pomodoro")
+    await import("./main")
+    await ready()
+    expect(mocks.loadRenderer).toHaveBeenCalledExactlyOnceWith(windows[0], "/pomodoro")
+  })
+
+  it("brings the window to the front on request, and reports a focus the shell refused", async () => {
+    const resident = fakeResident()
+    await import("./main")
+    await ready()
+    const window = windows[0]
+    const [onOpen] = resident.onOpen.mock.calls[0] as [(request: { route?: string; activationToken?: string }) => void]
+    onOpen({ route: "/pomodoro", activationToken: "focus-token" })
+    expect(process.env.XDG_ACTIVATION_TOKEN).toBe("focus-token")
+    expect(window.show).toHaveBeenCalledOnce()
+    expect(window.focus).toHaveBeenCalledOnce()
+    expect(window.webContents.send).toHaveBeenCalledExactlyOnceWith("app:navigate", "/pomodoro")
+    const [isFocused] = resident.expectFocus.mock.calls[0] as [() => boolean]
+    expect(isFocused()).toBe(true)
+    window.isFocused.mockReturnValue(false)
+    expect(isFocused()).toBe(false)
+
+    delete process.env.XDG_ACTIVATION_TOKEN
+    onOpen({})
+    expect(process.env.XDG_ACTIVATION_TOKEN).toBeUndefined()
+    expect(resident.expectFocus).toHaveBeenCalledTimes(2)
+  })
+
+  it("quits when the resident process asks it to", async () => {
+    const resident = fakeResident()
+    await import("./main")
+    await ready()
+    const [onQuit] = resident.onQuit.mock.calls[0] as [() => void]
+    onQuit()
+    expect(mocks.quit).toHaveBeenCalledOnce()
+  })
+
+  it("shows a message and exits when the resident process is gone, unless it was quitting", async () => {
+    fakeResident()
+    await import("./main")
+    await ready()
+    const [, lost] = mocks.connectResident.mock.calls[0] as [unknown, () => void]
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    lost()
+    expect(mocks.showErrorBox).toHaveBeenCalledExactlyOnceWith("resident.lost", "resident.lostDetail")
+    expect(mocks.exit).toHaveBeenCalledExactlyOnceWith(1)
+
+    mocks.showErrorBox.mockClear()
+    mocks.exit.mockClear()
+    app.emit("before-quit")
+    lost()
+    expect(mocks.showErrorBox).not.toHaveBeenCalled()
+    expect(mocks.exit).not.toHaveBeenCalled()
+  })
+
+  it("ignores the route argument outside the resident process", async () => {
+    vi.unstubAllEnvs()
+    await import("./main")
+    await ready()
+    expect(mocks.routeFromArguments).not.toHaveBeenCalled()
+    expect(mocks.connectResident).not.toHaveBeenCalled()
+    expect(mocks.loadRenderer).toHaveBeenCalledExactlyOnceWith(windows[0], undefined)
   })
 })
 

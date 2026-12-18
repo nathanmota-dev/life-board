@@ -1,4 +1,5 @@
 import { ipcMain, Notification } from "electron"
+import type { ResidentClient } from "./resident"
 
 // The app-wide notification service: native OS notifications that open the app
 // at a given route when clicked. The renderer reaches it through `notification:show`.
@@ -15,10 +16,17 @@ type OpenRoute = (route?: string) => void
 
 let icon: string | undefined
 let openRoute: OpenRoute = () => {}
+// With a resident process, it shows the notification and opens the route when it is clicked.
+let resident: Pick<ResidentClient, "send"> | null = null
 // Without a reference, a shown notification can be garbage-collected and lose its click handler.
 const visible = new Set<Notification>()
 
 const ROUTE_PATTERN = /^\/[a-z0-9-/]*$/
+
+/** The routes of the window that a notification, or the resident process, may open. */
+export function isAllowedRoute(route: unknown): route is string {
+  return typeof route === "string" && (ROUTE_PATTERN.test(route) || route === "/settings?tab=updates")
+}
 
 function parseNotification(value: unknown): AppNotification | null {
   const input = value as Partial<AppNotification> | null
@@ -26,13 +34,17 @@ function parseNotification(value: unknown): AppNotification | null {
   return {
     title: input.title.slice(0, 120),
     body: typeof input.body === "string" ? input.body.slice(0, 400) : undefined,
-    route: typeof input.route === "string" && (ROUTE_PATTERN.test(input.route) || input.route === "/settings?tab=updates") ? input.route : undefined,
+    route: isAllowedRoute(input.route) ? input.route : undefined,
     silent: input.silent === true,
   }
 }
 
 /** Shows a native notification; returns false where the OS has no notification support. */
 export function showNotification({ title, body, route, silent }: AppNotification) {
+  if (resident) {
+    resident.send({ type: "notification-show", title, body, route, silent: silent === true })
+    return true
+  }
   if (!Notification.isSupported()) return false
 
   const notification = new Notification({ title, body: body ?? "", icon, silent })
@@ -48,9 +60,10 @@ export function showNotification({ title, body, route, silent }: AppNotification
   return true
 }
 
-export function registerNotifications(appIcon: string, onOpen: OpenRoute) {
+export function registerNotifications(appIcon: string, onOpen: OpenRoute, residentClient: Pick<ResidentClient, "send"> | null = null) {
   icon = appIcon
   openRoute = onOpen
+  resident = residentClient
   ipcMain.handle("notification:show", (_event, value: unknown) => {
     const notification = parseNotification(value)
     return notification ? showNotification(notification) : false

@@ -1,6 +1,6 @@
-import { app, BrowserWindow, ipcMain, shell } from "electron"
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron"
 import icon from "../resources/icon.png?asset"
-import { isClosingToTray, registerAppLifecycle, residentUrl, trackMainWindowClose } from "./app-lifecycle"
+import { isClosingToTray, isQuitting, registerAppLifecycle, residentUrl, trackMainWindowClose } from "./app-lifecycle"
 import { startBackend } from "./backend"
 import type { Backend } from "./backend"
 import { applyChromiumSwitches } from "./chromium-switches"
@@ -9,12 +9,14 @@ import { registerCaptureShortcut, unregisterCaptureShortcut } from "./capture-wi
 import { registerDirectoryPicker } from "./directory-picker"
 import { isAllowedExternalLink } from "./external-links"
 import { registerGpuRelease } from "./gpu-release"
-import { registerLocale } from "./locale"
+import { registerLocale, t } from "./locale"
 import { isHiddenStartup } from "./login-item"
 import { registerNotifications } from "./notifications"
 import { registerUpdates } from "./register-updates"
 import { registerPomodoro } from "./pomodoro"
 import { loadRenderer, secureWebPreferences } from "./renderer"
+import { connectResident, routeFromArguments } from "./resident"
+import type { ResidentClient } from "./resident"
 import { confirmSecretsReset } from "./secret-key"
 import type { SecretKey } from "./secret-key"
 import { exportSecretKey, ExportExitCode, isSecretKeyExport } from "./secret-key-export"
@@ -28,6 +30,7 @@ applyChromiumSwitches()
 let backend: Backend | null = null
 let apiBaseUrl: Promise<string> | null = null
 let mainWindow: BrowserWindow | null = null
+let resident: ResidentClient | null = null
 
 function createWindow(route?: string) {
   const dataDir = app.getPath("userData")
@@ -80,6 +83,14 @@ function launchBackend({ key, resetSecrets }: SecretKey) {
   return backend.url
 }
 
+/** The resident process is gone with the API, so there is nothing left for this window to show. */
+function residentLost() {
+  if (isQuitting()) return
+  console.error("O processo residente encerrou; a janela também vai encerrar.")
+  dialog.showErrorBox(t("resident.lost"), t("resident.lostDetail"))
+  app.exit(1)
+}
+
 if (isSecretKeyExport()) {
   // Only hands the key to the resident process: no lock, window, tray, backend or updater.
   void app.whenReady()
@@ -106,6 +117,16 @@ if (isSecretKeyExport()) {
 
     ipcMain.handle("app:get-version", () => app.getVersion())
 
+    // The resident process owns the API, the timer, the tray and the notifications: this is a window.
+    if (residentUrl) resident = connectResident(createLineChannel(process.stdin, process.stdout), residentLost)
+    resident?.onQuit(() => app.quit())
+    resident?.onOpen(({ route, activationToken }) => {
+      // Lets the shell give the window the focus on Wayland.
+      if (activationToken) process.env.XDG_ACTIVATION_TOKEN = activationToken
+      showMainWindow(route)
+      resident?.expectFocus(() => mainWindow?.isFocused() ?? false)
+    })
+
     ipcMain.handle("api:get-base-url", () => apiBaseUrl)
     // Only allow-listed links leave the app (see `external-links.ts`); everything else is refused.
     ipcMain.handle("app:open-external", (_event, url: unknown) => {
@@ -126,11 +147,12 @@ if (isSecretKeyExport()) {
       )
     }
 
-    registerLocale()
-    registerNotifications(icon, showMainWindow)
-    // The resident process (MVP) owns the timer and its notification, and talks over this process's stdio.
-    registerPomodoro(backend ? backend.channel : createLineChannel(process.stdin, process.stdout), { notify: !residentUrl })
-    registerStartupSettings(app.getPath("userData"))
+    registerLocale(resident)
+    registerNotifications(icon, showMainWindow, resident)
+    // The timer runs in the API either way. The resident process shows its notification and plays its sound.
+    const timerChannel = resident ? resident.channel : backend?.channel
+    if (timerChannel) registerPomodoro(timerChannel, { notify: !resident })
+    registerStartupSettings(app.getPath("userData"), resident)
     registerDirectoryPicker()
     registerAppLifecycle()
     registerUpdates()
@@ -141,7 +163,7 @@ if (isSecretKeyExport()) {
       registerCaptureShortcut(icon)
       void createTray(icon, showMainWindow)
     }
-    if (!isHiddenStartup() || openRequested) showMainWindow()
+    if (!isHiddenStartup() || openRequested) showMainWindow(resident ? routeFromArguments(process.argv) : undefined)
     initialized = true
 
     app.on("activate", () => {

@@ -3,12 +3,19 @@ import type { BrowserWindow } from "electron"
 import { isPomodoroActive } from "./pomodoro"
 import { keepInBackground } from "./startup-settings"
 
-/** Set by the resident process (MVP), which owns the API, the tray and the pomodoro. */
+/**
+ * Set by the resident process, which owns the API, the tray, the timer, the notifications and the
+ * background rules. This process is then only a window: closing it always ends it, and the
+ * resident process decides whether the app goes on.
+ */
 export const residentUrl = process.env.LIFE_BOARD_RESIDENT_URL || null
 
 let quitting = false
 let updating = false
 const closingToTray = new WeakSet<BrowserWindow>()
+
+/** True once the app is quitting, whoever asked. */
+export function isQuitting() { return quitting }
 
 export function prepareUpdateQuit() { updating = true }
 export function cancelUpdateQuit() { updating = false; quitting = false }

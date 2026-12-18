@@ -2,6 +2,7 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::expect_used)]
 
+mod fake_notifications;
 mod fake_secret_service;
 
 use std::collections::HashMap;
@@ -11,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use fake_notifications::FakeNotifications;
 use fake_secret_service::FakeSecretService;
 use sha2::{Digest, Sha256};
 use zbus::blocking::{Connection, connection::Builder};
@@ -25,8 +27,11 @@ const BUS_CONFIG: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bu
 const KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
 /// Like Electron's single-instance lock, a second launch exits at once. With `--export-secret-key`
 /// it plays `desktop/src/secret-key-export.ts`: creates `secret.key.enc` for a new profile and
-/// prints the key, or exits with the code in `export-exit`.
-const WINDOW_SCRIPT: &str = r#"#!/bin/sh
+/// prints the key, or exits with the code in `export-exit`. As a window, it prints
+/// `WINDOW_REQUEST`, logs every line it reads to `received`, and quits when it is told to or when
+/// the test asks: `close-window` closes it, `crash-window` kills it, `refuse-focus` makes it
+/// say that the shell refused the focus after an `open`. A closed stdin is logged to `events`.
+const WINDOW_SCRIPT: &str = r#"#!/bin/bash
 for arg; do case $arg in --user-data-dir=*) profile=${arg#--user-data-dir=};; esac; done
 case " $* " in *" --export-secret-key "*)
   echo "$*" >>"$TEST_DIR/exports"
@@ -39,13 +44,36 @@ case " $* " in *" --export-secret-key "*)
 esac
 echo "$LIFE_BOARD_RESIDENT_URL $* token=$XDG_ACTIVATION_TOKEN" >>"$TEST_DIR/windows"
 mkdir "$TEST_DIR/window.lock" 2>/dev/null || exit 0
+trap 'rmdir "$TEST_DIR/window.lock"' EXIT
 if [ -n "$WINDOW_REQUEST" ]; then
   echo "a log line"
   echo "$WINDOW_REQUEST"
-  head -n 3 >"$TEST_DIR/window-messages.tmp" && mv "$TEST_DIR/window-messages.tmp" "$TEST_DIR/window-messages"
 fi
-exec sleep 60
+pending=
+while true; do
+  # A read that times out in the middle of a line keeps what it got: put the rest after it.
+  if read -r -t 0.05 chunk; then
+    line=$pending$chunk; pending=
+    echo "$line" >>"$TEST_DIR/received"
+    case $line in
+      *'"type":"quit"'*) exit 0;;
+      *'"type":"open"'*)
+        echo '{"type":"opened"}'
+        [ -f "$TEST_DIR/refuse-focus" ] && echo '{"type":"focus-refused"}';;
+    esac
+  elif [ $? -le 128 ]; then
+    echo "stdin closed" >>"$TEST_DIR/events"
+    exit 0
+  else
+    pending=$pending$chunk
+  fi
+  [ -f "$TEST_DIR/close-window" ] && exit 0
+  if [ -f "$TEST_DIR/crash-window" ]; then trap - EXIT; rmdir "$TEST_DIR/window.lock"; kill -9 $$; fi
+done
 "#;
+
+/// Plays the chime like `pw-play`: logs the file it was asked to play.
+const PLAYER_SCRIPT: &str = "#!/bin/bash\necho \"$1\" >>\"$TEST_DIR/played\"\n";
 
 type Layout = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
@@ -77,6 +105,12 @@ impl Desktop {
         let window = dir.path().join("life-board-window");
         std::fs::write(&window, WINDOW_SCRIPT).expect("window script");
         std::fs::set_permissions(&window, std::fs::Permissions::from_mode(0o755)).expect("executable");
+        // The only programs in reach of the resident process and its windows.
+        let bin = dir.path().join("bin");
+        std::fs::create_dir(&bin).expect("bin");
+        for program in ["mkdir", "rmdir", "cat"] {
+            std::os::unix::fs::symlink(format!("/bin/{program}"), bin.join(program)).expect("program");
+        }
         let mut bus = Command::new("dbus-daemon")
             .args(["--nofork", "--print-address", &format!("--config-file={}", config.display())])
             .stdout(Stdio::piped())
@@ -108,6 +142,10 @@ impl Desktop {
             .env("DBUS_SESSION_BUS_ADDRESS", &self.address)
             .env("HOME", self.dir.path())
             .env("XDG_RUNTIME_DIR", self.dir.path())
+            .env("PATH", self.dir.path().join("bin"))
+            .env("LANG", "en_US.UTF-8")
+            .env_remove("LC_ALL")
+            .env_remove("LC_MESSAGES")
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("XDG_ACTIVATION_TOKEN")
             .env("TEST_DIR", self.dir.path())
@@ -124,6 +162,50 @@ impl Desktop {
     /// The arguments of each `--export-secret-key` run.
     fn exports(&self) -> Vec<String> {
         self.log("exports")
+    }
+
+    /// The lines the window read from the resident process.
+    fn received(&self) -> Vec<String> {
+        self.log("received")
+    }
+
+    /// The profile that a run without `--user-data-dir` uses.
+    fn default_profile(&self) -> PathBuf {
+        self.dir.path().join(".config/life-board-app-mvp")
+    }
+
+    /// Puts a player in `PATH`, so the resident process plays the chime itself.
+    fn install_player(&self) {
+        let player = self.dir.path().join("bin/pw-play");
+        std::fs::write(&player, PLAYER_SCRIPT).expect("player");
+        std::fs::set_permissions(&player, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    }
+
+    /// A pomodoro that ends in a second and a half, as an update leaves it; `settings` is the
+    /// content of the `settings` object of `pomodoro.json`.
+    fn finishing_timer(&self, settings: &str) {
+        let profile = self.default_profile();
+        std::fs::create_dir_all(&profile).expect("profile");
+        std::fs::write(profile.join("pomodoro.json"), format!(r#"{{"settings":{settings}}}"#)).expect("settings");
+        let snapshot = r#"{"status":"running","phase":"focus","remainingMs":1500,"durationMs":60000}"#;
+        std::fs::write(profile.join("pomodoro-update.json"), snapshot).expect("snapshot");
+    }
+
+    /// Asks the window to close, like the user does, and waits until it has.
+    fn close_window(&self) {
+        // A window logs that it started a moment before it takes the lock.
+        until("the window to be up", || self.dir.path().join("window.lock").exists().then_some(()));
+        std::fs::write(self.dir.path().join("close-window"), "").expect("flag");
+        until("the window to close", || (!self.dir.path().join("window.lock").exists()).then_some(()));
+        std::fs::remove_file(self.dir.path().join("close-window")).expect("flag");
+        // The resident process hears of the exit a moment later.
+        std::thread::sleep(Duration::from_millis(150));
+    }
+
+    fn socket_exists(&self) -> bool {
+        std::fs::read_dir(self.dir.path())
+            .expect("temp dir")
+            .any(|entry| entry.expect("entry").file_name().to_string_lossy().ends_with(".sock"))
     }
 
     fn log(&self, name: &str) -> Vec<String> {
@@ -239,10 +321,12 @@ fn keeps_the_timer_and_the_api_without_a_window() {
     assert_eq!(args, format!("--no-sandbox --user-data-dir={} token=", desktop.profile().display()));
     assert!(health(url).starts_with("HTTP/1.1 200"));
 
+    // A window that is open is told to open, with the token that lets it take the focus.
     desktop.give_focus_token(&resident, "focus-token");
     desktop.click(&resident, "Open Life Board");
-    until("the second launch", || (desktop.windows().len() == 2).then_some(()));
-    assert!(desktop.windows()[1].ends_with(" token=focus-token"));
+    let open = until("the open message", || desktop.received().into_iter().find(|line| line.contains(r#""open""#)));
+    assert_eq!(open, r#"{"type":"open","activationToken":"focus-token"}"#);
+    assert_eq!(desktop.windows().len(), 1);
     desktop.click(&resident, "Pause");
     desktop.wait_for_label(&resident, "Resume");
 
@@ -256,18 +340,21 @@ fn the_window_controls_the_same_timer_as_the_tray() {
     let desktop = Desktop::new();
     let request = r#"{"type":"pomodoro-dispatch","id":1,"command":{"type":"start"}}"#;
     let mut resident = desktop.command().env("WINDOW_REQUEST", request).spawn().expect("resident");
-    let messages =
-        until("the window's messages", || std::fs::read_to_string(desktop.dir.path().join("window-messages")).ok());
+    let messages = until("the window's messages", || Some(desktop.received()).filter(|lines| lines.len() >= 3));
     let messages: Vec<serde_json::Value> =
-        messages.lines().map(|line| serde_json::from_str(line).expect("json line")).collect();
-    let summary: Vec<_> =
-        messages.iter().map(|message| (message["type"].as_str(), message["state"]["status"].as_str())).collect();
+        messages.iter().map(|line| serde_json::from_str(line).expect("json line")).collect();
+    let summary = |message: &serde_json::Value| {
+        (message["type"].as_str().map(str::to_owned), message["state"]["status"].as_str().map(str::to_owned))
+    };
+    // The state first; then the answer and the change, in either order.
+    assert_eq!(summary(&messages[0]), (Some("pomodoro-state".into()), Some("idle".into())));
+    let mut then: Vec<_> = messages[1..3].iter().map(summary).collect();
+    then.sort();
     assert_eq!(
-        summary,
+        then,
         [
-            (Some("pomodoro-state"), Some("idle")),
-            (Some("pomodoro-reply"), Some("running")),
-            (Some("pomodoro-state"), Some("running"))
+            (Some("pomodoro-reply".into()), Some("running".into())),
+            (Some("pomodoro-state".into()), Some("running".into()))
         ]
     );
     desktop.wait_for_label(&resident, "Pause");
@@ -428,4 +515,349 @@ fn removes_the_mvp_key() {
     desktop.start_and_quit();
     assert!(!desktop.profile().join("mvp.key").exists());
     assert_eq!(desktop.exports().len(), 1);
+}
+
+fn start_hidden(desktop: &Desktop) -> Child {
+    spawn(desktop.command().arg("--hidden"))
+}
+
+fn quit(desktop: &Desktop, resident: &mut Child, label: &str) {
+    desktop.click(resident, label);
+    assert!(exit(resident).success());
+}
+
+#[test]
+fn the_menu_speaks_the_language_of_settings_and_keeps_it_for_the_next_start() {
+    let desktop = Desktop::new();
+    let mut resident = desktop
+        .command()
+        .env("WINDOW_REQUEST", r#"{"type":"set-language","language":"pt"}"#)
+        .spawn()
+        .expect("resident");
+    let labels = until("the menu in Portuguese", || {
+        let labels: Vec<_> = desktop.menu(&resident)?.into_iter().map(|(_, label)| label).collect();
+        labels.contains(&"Iniciar".to_owned()).then_some(labels)
+    });
+    assert_eq!(
+        labels,
+        [
+            "Pomodoro — 25:00",
+            "Iniciar",
+            "Pular para o próximo",
+            "Reiniciar timer",
+            "Abrir Pomodoro",
+            "Abrir Life Board",
+            "Sair"
+        ]
+    );
+    quit(&desktop, &mut resident, "Sair");
+    let saved = std::fs::read_to_string(desktop.default_profile().join("resident-settings.json")).expect("saved");
+    assert_eq!(saved, r#"{"language":"pt"}"#);
+
+    // Right after login there is no window to say it: the saved language is what counts.
+    let mut resident = spawn(desktop.command().arg("--hidden").env("LANG", "en_US.UTF-8"));
+    desktop.wait_for_label(&resident, "Iniciar");
+    assert_eq!(desktop.windows().len(), 1, "no window was needed");
+    quit(&desktop, &mut resident, "Sair");
+}
+
+#[test]
+fn starts_in_the_language_of_the_system_until_settings_say_otherwise() {
+    let desktop = Desktop::new();
+    let mut resident = spawn(desktop.command().arg("--hidden").env("LANG", "pt_BR.UTF-8"));
+    desktop.wait_for_label(&resident, "Abrir Pomodoro");
+    quit(&desktop, &mut resident, "Sair");
+    assert!(!desktop.default_profile().join("resident-settings.json").exists(), "only Settings saves a language");
+
+    std::fs::write(desktop.default_profile().join("resident-settings.json"), r#"{"language":"en"}"#).expect("settings");
+    let mut resident = spawn(desktop.command().arg("--hidden").env("LANG", "pt_BR.UTF-8"));
+    desktop.wait_for_label(&resident, "Open Pomodoro");
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn plays_the_chime_and_opens_pomodoro_from_the_notification_with_no_window() {
+    let desktop = Desktop::new();
+    let notifications = FakeNotifications::start(&desktop.address);
+    desktop.install_player();
+    desktop.finishing_timer("{}");
+    let mut resident = start_hidden(&desktop);
+
+    let call = until("the notification", || notifications.calls().first().cloned());
+    assert_eq!(
+        (call.summary.as_str(), call.body.as_str()),
+        ("Focus session complete", "Nice work! Ready for the next one?")
+    );
+    assert_eq!(call.actions, ["default", "Open"]);
+    assert_eq!(call.hints["desktop-entry"], "life-board-app");
+    // The resident process plays the sound, so the notification stays silent.
+    assert_eq!(call.hints["suppress-sound"], "true");
+    assert!(!call.hints.contains_key("sound-file"));
+    let chime = desktop.dir.path().join("life-board-chime.wav");
+    assert_eq!(
+        until("the chime", || Some(desktop.log("played")).filter(|lines| !lines.is_empty())),
+        [chime.display().to_string()]
+    );
+    assert!(std::fs::metadata(&chime).expect("the chime").len() > 44);
+    assert!(desktop.windows().is_empty());
+
+    // A click starts Electron on the Pomodoro screen, with the token the shell gave.
+    notifications.click(call.id, "click-token");
+    let window = until("the window", || desktop.windows().pop());
+    assert!(window.ends_with(" --open-route=/pomodoro token=click-token"), "{window}");
+    assert_eq!(desktop.log("played").len(), 1, "the sound plays once");
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn speaks_the_notification_in_the_chosen_language() {
+    let desktop = Desktop::new();
+    let notifications = FakeNotifications::start(&desktop.address);
+    desktop.finishing_timer("{}");
+    std::fs::write(desktop.default_profile().join("resident-settings.json"), r#"{"language":"pt"}"#).expect("settings");
+    let mut resident = start_hidden(&desktop);
+    let call = until("the notification", || notifications.calls().first().cloned());
+    assert_eq!(
+        (call.summary.as_str(), call.body.as_str()),
+        ("Sessão de foco concluída", "Bom trabalho! Pronto para a próxima?")
+    );
+    quit(&desktop, &mut resident, "Sair");
+}
+
+#[test]
+fn leaves_the_sound_to_the_notification_service_when_no_player_is_installed() {
+    let desktop = Desktop::new();
+    let notifications = FakeNotifications::start(&desktop.address);
+    desktop.finishing_timer("{}");
+    let mut resident = start_hidden(&desktop);
+    let call = until("the notification", || notifications.calls().first().cloned());
+    let chime = desktop.dir.path().join("life-board-chime.wav");
+    assert_eq!(call.hints["sound-file"], chime.display().to_string());
+    assert!(!call.hints.contains_key("suppress-sound"));
+    assert!(chime.exists() && desktop.log("played").is_empty());
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn stays_silent_when_the_sound_is_off_in_settings() {
+    let desktop = Desktop::new();
+    let notifications = FakeNotifications::start(&desktop.address);
+    desktop.install_player();
+    desktop.finishing_timer(r#"{"sound":false}"#);
+    let mut resident = start_hidden(&desktop);
+    let call = until("the notification", || notifications.calls().first().cloned());
+    assert_eq!(call.hints["suppress-sound"], "true");
+    assert!(!call.hints.contains_key("sound-file"));
+    assert!(desktop.log("played").is_empty());
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn a_click_brings_an_open_window_to_the_pomodoro_screen_which_has_no_sound_of_its_own() {
+    let desktop = Desktop::new();
+    let notifications = FakeNotifications::start(&desktop.address);
+    desktop.install_player();
+    desktop.finishing_timer("{}");
+    let mut resident = desktop.command().spawn().expect("resident");
+    let call = until("the notification", || notifications.calls().first().cloned());
+    // The window is told that the phase ended, and that the sound is not its to play.
+    let completed =
+        until("the completion", || desktop.received().into_iter().find(|line| line.contains("pomodoro-completed")));
+    let completed: serde_json::Value = serde_json::from_str(&completed).expect("json");
+    assert_eq!((completed["phase"].as_str(), completed["sound"].as_bool()), (Some("focus"), Some(false)));
+    until("the chime", || (desktop.log("played").len() == 1).then_some(()));
+
+    notifications.click(call.id, "click-token");
+    let open = until("the open message", || desktop.received().into_iter().find(|line| line.contains(r#""open""#)));
+    assert_eq!(open, r#"{"type":"open","route":"/pomodoro","activationToken":"click-token"}"#);
+    assert_eq!(desktop.windows().len(), 1);
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn shows_the_notifications_the_window_asks_for_and_nothing_else() {
+    let desktop = Desktop::new();
+    let notifications = FakeNotifications::start(&desktop.address);
+    let requests = [
+        r#"{"type":"notification-show","title":"Update available","body":"Open Settings","route":"/settings?tab=updates"}"#,
+        r#"{"type":"notification-show","title":"   "}"#,
+        r#"{"type":"notification-show","title":"Elsewhere","route":"https://evil.example"}"#,
+    ];
+    let mut resident = desktop.command().env("WINDOW_REQUEST", requests.join("\n")).spawn().expect("resident");
+    let calls = until("the notifications", || Some(notifications.calls().clone()).filter(|calls| calls.len() == 2));
+    assert_eq!((calls[0].summary.as_str(), calls[0].body.as_str()), ("Update available", "Open Settings"));
+    assert_eq!(calls[1].summary, "Elsewhere");
+    notifications.click(calls[0].id, "t");
+    let open = until("the open message", || desktop.received().into_iter().find(|line| line.contains(r#""open""#)));
+    assert_eq!(open, r#"{"type":"open","route":"/settings?tab=updates","activationToken":"t"}"#);
+    notifications.click(calls[1].id, "t");
+    // A route that is not allowed is dropped: the window opens where it was.
+    until("the second open", || {
+        Some(()).filter(|()| desktop.received().iter().filter(|line| line.contains(r#""open""#)).count() == 2)
+    });
+    assert_eq!(desktop.received().last().map(String::as_str), Some(r#"{"type":"open","activationToken":"t"}"#));
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn closing_the_window_ends_the_app_only_when_nothing_needs_it() {
+    // Keep in background off and an idle timer: everything ends with the window.
+    let desktop = Desktop::new();
+    let mut resident = desktop.command().spawn().expect("resident");
+    until("the window", || desktop.windows().pop());
+    desktop.wait_for_label(&resident, "Quit");
+    until("the window to be up", || desktop.dir.path().join("window.lock").exists().then_some(()));
+    std::fs::write(desktop.dir.path().join("close-window"), "").expect("flag");
+    assert!(exit(&mut resident).success());
+    assert!(!desktop.socket_exists());
+
+    // Keep in background on: the tray stays, and opens the window again.
+    let desktop = Desktop::new();
+    std::fs::create_dir_all(desktop.default_profile()).expect("profile");
+    std::fs::write(
+        desktop.default_profile().join("startup-settings.json"),
+        r#"{"startOnLogin":false,"keepInBackground":true}"#,
+    )
+    .expect("settings");
+    let mut resident = desktop.command().spawn().expect("resident");
+    until("the window", || desktop.windows().pop());
+    desktop.close_window();
+    // A click that comes before the resident process has heard of the exit finds nothing to open,
+    // so, like the user, click again until the window is back.
+    until("the window again", || {
+        desktop.click(&resident, "Open Life Board");
+        std::thread::sleep(Duration::from_millis(200));
+        (desktop.windows().len() == 2).then_some(())
+    });
+    quit(&desktop, &mut resident, "Quit");
+
+    // A pomodoro that is running or paused keeps it too.
+    for pause in [false, true] {
+        let desktop = Desktop::new();
+        let mut resident = desktop.command().spawn().expect("resident");
+        until("the window", || desktop.windows().pop());
+        desktop.click(&resident, "Start");
+        if pause {
+            desktop.click(&resident, "Pause");
+            desktop.wait_for_label(&resident, "Resume");
+        } else {
+            desktop.wait_for_label(&resident, "Pause");
+        }
+        desktop.close_window();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(resident.try_wait().expect("wait").is_none(), "paused={pause}");
+        desktop.click(&resident, "Reset timer");
+        desktop.click(&resident, "Quit");
+        assert!(exit(&mut resident).success());
+    }
+}
+
+#[test]
+fn the_tray_and_the_timer_survive_a_window_that_crashes() {
+    let desktop = Desktop::new();
+    let mut resident = desktop.command().spawn().expect("resident");
+    until("the window", || desktop.windows().pop());
+    desktop.click(&resident, "Start");
+    desktop.wait_for_label(&resident, "Pause");
+    let flag = desktop.dir.path().join("crash-window");
+    std::fs::write(&flag, "").expect("flag");
+    until("the crash", || (!desktop.dir.path().join("window.lock").exists()).then_some(()));
+    std::fs::remove_file(&flag).expect("flag");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(resident.try_wait().expect("wait").is_none());
+    desktop.wait_for_label(&resident, "Focus — 25 min left");
+
+    // Open starts it again, and it shows the timer that kept running.
+    desktop.click(&resident, "Open Pomodoro");
+    until("the window again", || (desktop.windows().len() == 2).then_some(()));
+    assert!(desktop.windows()[1].ends_with(" --open-route=/pomodoro token="), "{:?}", desktop.windows());
+    let running = until("the running state", || {
+        desktop.received().into_iter().find(|line| line.contains(r#""status":"running""#))
+    });
+    assert!(running.contains("pomodoro-state"));
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn the_window_closes_when_the_resident_process_dies() {
+    let desktop = Desktop::new();
+    let resident = desktop.command().spawn().expect("resident");
+    until("the window", || desktop.windows().pop());
+    desktop.wait_for_label(&resident, "Quit");
+    let mut resident = resident;
+    resident.kill().expect("killed");
+    exit(&mut resident);
+    let events = until("the window to notice", || Some(desktop.log("events")).filter(|lines| !lines.is_empty()));
+    assert_eq!(events, ["stdin closed"]);
+}
+
+#[test]
+fn closes_a_window_that_was_built_for_another_version() {
+    let desktop = Desktop::new();
+    let request = r#"{"type":"hello","version":99}"#;
+    let mut resident = desktop.command().env("WINDOW_REQUEST", request).spawn().expect("resident");
+    until("the window to be sent away", || desktop.received().into_iter().find(|line| line == r#"{"type":"quit"}"#));
+    until("the window to go", || (!desktop.dir.path().join("window.lock").exists()).then_some(()));
+    // The tray is still there, and the app does not end because of it.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(resident.try_wait().expect("wait").is_none());
+    desktop.wait_for_label(&resident, "Quit");
+    quit(&desktop, &mut resident, "Quit");
+
+    // The right version is accepted.
+    let desktop = Desktop::new();
+    let request = r#"{"type":"hello","version":1}"#;
+    let mut resident = desktop.command().env("WINDOW_REQUEST", request).spawn().expect("resident");
+    until("the state", || desktop.received().first().cloned());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!desktop.received().contains(&r#"{"type":"quit"}"#.to_owned()));
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn asks_for_the_focus_again_when_the_shell_refuses_it() {
+    let desktop = Desktop::new();
+    let mut resident = desktop.command().spawn().expect("resident");
+    until("the window", || desktop.windows().pop());
+    std::fs::write(desktop.dir.path().join("refuse-focus"), "").expect("flag");
+    desktop.give_focus_token(&resident, "focus-token");
+    desktop.click(&resident, "Open Pomodoro");
+    // The second launch, which carries the token, finds the lock taken and exits.
+    let second = until("the second launch", || desktop.windows().get(1).cloned());
+    assert!(second.ends_with(" token=focus-token") && !second.contains("--open-route"), "{second}");
+    quit(&desktop, &mut resident, "Quit");
+}
+
+#[test]
+fn keeps_the_startup_options_for_the_window() {
+    let desktop = Desktop::new();
+    let requests = [
+        r#"{"type":"startup-settings-get","id":1}"#,
+        r#"{"type":"startup-settings-update","id":2,"patch":{"startOnLogin":true,"keepInBackground":true}}"#,
+        r#"{"type":"startup-settings-get","id":3}"#,
+    ];
+    let mut resident = desktop.command().env("WINDOW_REQUEST", requests.join("\n")).spawn().expect("resident");
+    let answers = until("the answers", || Some(desktop.received()).filter(|lines| lines.len() >= 4));
+    assert_eq!(
+        answers[1],
+        r#"{"type":"startup-settings","id":1,"settings":{"startOnLogin":false,"keepInBackground":false}}"#
+    );
+    assert_eq!(
+        answers[2],
+        r#"{"type":"startup-settings","id":2,"settings":{"startOnLogin":true,"keepInBackground":true}}"#
+    );
+    assert_eq!(
+        answers[3],
+        r#"{"type":"startup-settings","id":3,"settings":{"startOnLogin":true,"keepInBackground":true}}"#
+    );
+
+    let saved = std::fs::read_to_string(desktop.default_profile().join("startup-settings.json")).expect("saved");
+    assert_eq!(saved, r#"{"startOnLogin":true,"keepInBackground":true}"#);
+    // The entry that the installed app also writes, in the temporary home.
+    let entry = std::fs::read_to_string(desktop.dir.path().join(".config/autostart/dev.nathanmota.lifeboard.desktop"))
+        .expect("entry");
+    let app = desktop.dir.path().join("life-board-app");
+    assert!(entry.contains(&format!("Exec=\"{}\" \"--hidden\"\n", app.display())), "{entry}");
+    assert!(entry.contains("Icon=life-board-app\n") && entry.contains("X-GNOME-Autostart-enabled=true\n"));
+    quit(&desktop, &mut resident, "Quit");
 }
