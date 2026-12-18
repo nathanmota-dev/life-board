@@ -12,6 +12,7 @@ use super::control::{Incoming, Outgoing, PROTOCOL_VERSION};
 use super::lifecycle::{self, Decision};
 use super::locale::{self, Language};
 use super::notification::{Notification, Notifier};
+use super::shortcut::Shortcut;
 use super::sound::Chime;
 use super::startup::Startup;
 use super::tray::Action;
@@ -63,6 +64,7 @@ impl Shell {
     pub async fn action(&mut self, action: Action) -> Flow {
         match action {
             Action::Open { route, activation_token } => self.window.open(route, activation_token),
+            Action::Capture { activation_token } => self.window.open_capture(activation_token),
             Action::Timer(command) => {
                 if let Err(error) = self.pomodoro.dispatch(command).await {
                     tracing::error!("the pomodoro did not answer: {error}");
@@ -100,12 +102,12 @@ impl Shell {
         }
     }
 
-    pub fn window_event(&mut self, event: WindowEvent) -> Flow {
+    pub fn window_event(&mut self, event: WindowEvent, shortcut: &Shortcut) -> Flow {
         match event {
-            WindowEvent::Message { generation, message } => self.message(generation, message),
+            WindowEvent::Message { generation, message } => self.message(generation, message, shortcut),
             WindowEvent::Exited { generation, status } => {
                 match self.window.exited(generation, &status) {
-                    None => {}
+                    None | Some(Closed::CaptureOnly) => {}
                     Some(Closed::Crashed) => tracing::warn!("the window ended unexpectedly: {status:?}"),
                     Some(Closed::Normally) => {
                         let timer = self.pomodoro.state().status;
@@ -119,7 +121,7 @@ impl Shell {
         }
     }
 
-    fn message(&mut self, generation: u64, message: Incoming) -> Flow {
+    fn message(&mut self, generation: u64, message: Incoming, shortcut: &Shortcut) -> Flow {
         match message {
             Incoming::Hello { version } if version != PROTOCOL_VERSION => {
                 tracing::error!("the window speaks version {version} of the control channel, not {PROTOCOL_VERSION}");
@@ -141,7 +143,13 @@ impl Shell {
                 let result = self.startup.update(&patch);
                 self.reply_startup(generation, id, result);
             }
+            Incoming::GetShortcut { id } => {
+                self.window.send(generation, Outgoing::Shortcut { id, label: shortcut.label() }.line());
+            }
             Incoming::Opened => self.window.opened(generation),
+            Incoming::CaptureOpened => self.window.capture_opened(generation),
+            Incoming::CaptureClosed => self.window.capture_closed(generation),
+            Incoming::MainWindowOpened => self.window.main_window_opened(generation),
             Incoming::FocusRefused => self.window.focus_again(),
             Incoming::Quit => return Flow::Quit,
         }

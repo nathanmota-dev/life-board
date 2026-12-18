@@ -1,18 +1,9 @@
 import { useTranslation } from "react-i18next"
-import { useEffect, useState } from "react"
-import { getCaptureShortcut } from "@/lib/desktop-capture"
+import { useCaptureShortcut } from "@/hooks/use-capture-shortcut"
 
 export function CaptureShortcutHint() {
   const { t } = useTranslation()
-  const [shortcut, setShortcut] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-    void getCaptureShortcut().then((value) => active && setShortcut(value))
-    return () => {
-      active = false
-    }
-  }, [])
+  const shortcut = useCaptureShortcut()
 
   return shortcut ? (
     <p className="mt-2 text-xs text-muted-foreground">
