@@ -56,7 +56,7 @@ while true; do
     line=$pending$chunk; pending=
     echo "$line" >>"$TEST_DIR/received"
     case $line in
-      *'"type":"quit"'*) exit 0;;
+      *'"type":"quit"'*) [ -f "$TEST_DIR/refuse-quit" ] || exit 0;;
       *'"type":"open"'*)
         echo '{"type":"opened"}'
         [ -f "$TEST_DIR/refuse-focus" ] && echo '{"type":"focus-refused"}';;
@@ -300,6 +300,109 @@ fn health(url: &str) -> String {
     let mut response = String::new();
     stream.read_to_string(&mut response).expect("response");
     response
+}
+
+fn prepare_update(desktop: &Desktop) -> PathBuf {
+    let dir = desktop.dir.path();
+    std::fs::create_dir(dir.join("resources")).expect("resources");
+    std::fs::write(dir.join("resources/resident-version"), "1.5.1\n").expect("version");
+    std::fs::write(dir.join("resources/app-update.yml"), "provider: generic\nurl: https://127.0.0.1:1\n")
+        .expect("packaged fixture feed");
+    let profile = desktop.profile();
+    std::fs::create_dir(&profile).expect("profile");
+    // The installed feed isn't due yet, and this test shouldn't access the network.
+    std::fs::write(profile.join("updates.json"), r#"{"nextCheck":6000000000000}"#).expect("history");
+    let image = dir.join("installed Life Board.AppImage");
+    let script = r#"#!/bin/bash
+read -r unused && exit 1
+[[ -z $APPIMAGE && -z $APPDIR && -z $LIFE_BOARD_RESIDENT_URL ]] || exit 2
+[[ ! -d $TEST_DIR/window.lock ]] || exit 3
+compgen -G "$TEST_DIR/life-board-mvp-*.sock" >/dev/null && exit 4
+printf '%s\n' "$@" >"$TEST_DIR/relaunch-args"
+for arg; do case $arg in --user-data-dir=*) profile=${arg#--user-data-dir=};; esac; done
+cat "$profile/pomodoro-update.json" >"$TEST_DIR/snapshot-seen-by-new-app"
+"#;
+    std::fs::write(&image, script).expect("next AppImage");
+    std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    image
+}
+
+#[test]
+fn update_handoff_stops_window_api_and_instance_before_the_installed_image_resumes_the_timer() {
+    for (command, expected) in [
+        ("", "idle"),
+        (r#"{"type":"pomodoro-dispatch","id":2,"command":{"type":"start"}}"#, "running"),
+        (
+            concat!(
+                r#"{"type":"pomodoro-dispatch","id":2,"command":{"type":"start"}}"#,
+                "\n",
+                r#"{"type":"pomodoro-dispatch","id":3,"command":{"type":"pause"}}"#
+            ),
+            "paused",
+        ),
+    ] {
+        let desktop = Desktop::new();
+        let image = prepare_update(&desktop);
+        let profile = format!("--user-data-dir={}", desktop.profile().display());
+        let request = format!("{command}\n{}", r#"{"type":"restart","id":1}"#);
+        let mut resident = spawn(
+            desktop
+                .command()
+                .env("APPIMAGE", &image)
+                .env("APPDIR", desktop.dir.path())
+                .env("WINDOW_REQUEST", request)
+                .args(["--hidden", "--no-sandbox", &profile]),
+        );
+        desktop.click(&resident, "Open Life Board");
+        let first = until("the old window", || desktop.windows().first().cloned());
+        assert!(exit(&mut resident).success());
+        let (url, _) = first.split_once(' ').expect("API URL");
+        assert!(std::net::TcpStream::connect(url.strip_prefix("http://").expect("address")).is_err());
+
+        let installed = until("the snapshot read by the new app", || {
+            let contents = std::fs::read_to_string(desktop.dir.path().join("snapshot-seen-by-new-app")).ok()?;
+            serde_json::from_str::<serde_json::Value>(&contents).ok()
+        });
+        assert_eq!(installed["status"].as_str(), Some(expected));
+        assert_eq!(desktop.log("relaunch-args"), ["--no-sandbox", &profile]);
+    }
+}
+
+#[test]
+fn snapshot_or_shutdown_failure_keeps_the_old_window_and_api_running() {
+    for (failure, error) in [("path", "installation"), ("snapshot", "storage"), ("close", "installation")] {
+        let desktop = Desktop::new();
+        let image = prepare_update(&desktop);
+        let snapshot = desktop.profile().join("pomodoro-update.json");
+        let flag = desktop.dir.path().join("refuse-quit");
+        match failure {
+            "path" => std::fs::remove_file(&image).expect("remove installed path"),
+            "snapshot" => std::fs::create_dir(&snapshot).expect("block snapshot"),
+            "close" => std::fs::write(&flag, "").expect("the window refuses to quit"),
+            _ => unreachable!(),
+        }
+        let mut resident = spawn(
+            desktop
+                .command()
+                .env("APPIMAGE", image)
+                .arg(format!("--user-data-dir={}", desktop.profile().display()))
+                .env("WINDOW_REQUEST", r#"{"type":"restart","id":42}"#),
+        );
+        let expected = format!(r#"{{"type":"restart-failed","id":42,"error":"{error}"}}"#);
+        until("restart failure reported to the open window", || {
+            desktop.received().iter().any(|line| line == &expected).then_some(())
+        });
+        assert!(desktop.dir.path().join("window.lock").exists());
+        assert!(desktop.log("relaunch-args").is_empty());
+        let first = desktop.windows().remove(0);
+        let (url, _) = first.split_once(' ').expect("API URL");
+        assert!(health(url).starts_with("HTTP/1.1 200"));
+        assert!(!snapshot.is_file());
+        if flag.exists() {
+            std::fs::remove_file(flag).expect("let the window quit");
+        }
+        quit(&desktop, &mut resident, "Quit");
+    }
 }
 
 #[test]
@@ -806,7 +909,7 @@ fn closes_a_window_that_was_built_for_another_version() {
 
     // The right version is accepted.
     let desktop = Desktop::new();
-    let request = r#"{"type":"hello","version":1}"#;
+    let request = r#"{"type":"hello","version":2}"#;
     let mut resident = desktop.command().env("WINDOW_REQUEST", request).spawn().expect("resident");
     until("the state", || desktop.received().first().cloned());
     std::thread::sleep(Duration::from_millis(300));

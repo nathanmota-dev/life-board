@@ -50,7 +50,7 @@ export type UpdateLifecycle = {
   /** Saves what the restart must keep; rejects when it can't, so the update doesn't restart. */
   prepare: () => Promise<void>
   cancel: () => void
-  restart: (executable?: string) => void
+  restart: (executable?: string) => void | Promise<void>
 }
 
 export function createUpdateDriver(format: NonNullable<UpdateState["format"]>, installedVersion: string, lifecycle: UpdateLifecycle): UpdateDriver {
@@ -81,7 +81,7 @@ export function createUpdateDriver(format: NonNullable<UpdateState["format"]>, i
     async download(version, progress) {
       downloaded = null
       // On a fresh process the snapshot can be restored, but the provider must be resolved again.
-      if (!selected) await this.check()
+      if (selected?.version !== version) await this.check()
       if (!selected || selected.version !== version || !isNewStable(version, installedVersion)) throw new UpdateFailure("metadata")
       if (format === "AppImage") {
         const image = process.env.APPIMAGE
@@ -113,13 +113,13 @@ export function createUpdateDriver(format: NonNullable<UpdateState["format"]>, i
           throw new UpdateFailure(code === 126 || code === 127 ? "permission" : "installation")
         }
         await lifecycle.prepare()
-        lifecycle.restart()
+        await lifecycle.restart()
       } else {
         const destination = process.env.APPIMAGE
         if (!destination) throw new UpdateFailure("permission")
         await replaceAppImage(downloaded, destination, selected.files[0].sha512)
         await lifecycle.prepare()
-        lifecycle.restart(destination)
+        await lifecycle.restart(destination)
       }
     },
     dispose() {

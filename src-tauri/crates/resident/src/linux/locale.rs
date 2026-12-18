@@ -63,6 +63,12 @@ const MESSAGES: &[(&str, &str, &str)] = &[
     ("notify.breakDone", "Break's over", "Pausa encerrada"),
     ("notify.backToFocus", "Back to focus — {{minutes}} min.", "Hora de voltar ao foco — {{minutes}} min."),
     ("notify.autoStarted", "The timer is already running.", "O timer já está rodando."),
+    ("notify.updateTitle", "Life Board update available", "Atualização do Life Board disponível"),
+    (
+        "notify.updateBody",
+        "Version {{version}} is available. Open Settings → Updates to download it.",
+        "A versão {{version}} está disponível. Abra Configurações → Atualizações para baixar.",
+    ),
 ];
 
 /// `locale.ts`'s `t`: the text for `key`, with each `{{name}}` replaced. Unknown names become empty.

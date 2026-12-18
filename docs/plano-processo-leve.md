@@ -188,11 +188,15 @@ incomodar no uso real, dá para mantê-lo vivo por um ou dois minutos após o us
 
 ### Fase 5: atualizações (2 a 3 dias)
 
-- O processo residente lê `latest-linux.yml` uma vez por dia e notifica.
-- Download, verificação e instalação continuam no Electron.
-- Após instalar, o Electron pede o reinício. O processo residente salva o timer,
-  encerra o Electron e executa a nova versão.
-- Testar a passagem da 1.5.x para a nova versão em AppImage e DEB.
+- [x] O processo residente lê `latest-linux.yml`, mantém o histórico e notifica
+  sem precisar abrir uma janela.
+- [x] A aba Atualizações encaminha a verificação manual ao residente. Download,
+  verificação dos artefatos e instalação continuam no Electron.
+- [x] Após instalar, o Electron pede o reinício. O residente salva o timer, encerra
+  a janela e a API, libera o socket e reabre pelo caminho instalado.
+- [ ] Validar com pacotes reais a passagem da 1.5.1 para o residente e entre
+  versões residentes, em AppImage e DEB, seguindo o
+  [roteiro com pacotes controlados](atualizacoes.md#processo-residente-no-linux).
 
 ### Fase 6: empacotamento, testes e ativação (3 a 4 dias)
 

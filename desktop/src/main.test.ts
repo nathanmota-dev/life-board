@@ -427,6 +427,7 @@ describe("window of the resident process", () => {
     expect(mocks.registerLocale).toHaveBeenCalledExactlyOnceWith(resident)
     expect(mocks.registerNotifications).toHaveBeenCalledExactlyOnceWith("/icon.png", expect.any(Function), resident)
     expect(mocks.registerStartupSettings).toHaveBeenCalledExactlyOnceWith("/tmp/life-board-test", resident)
+    expect(mocks.registerUpdates).toHaveBeenCalledExactlyOnceWith(resident)
   })
 
   it("opens the first window on the route the resident process asked for", async () => {

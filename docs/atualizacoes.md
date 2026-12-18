@@ -19,6 +19,15 @@ execução empacotada, verifica sem bloquear a abertura. Depois, verifica a cada
 sistema operacional enquanto o aplicativo está fechado. Uma verificação vencida
 acontece na próxima abertura.
 
+No Linux, o pacote experimental gerado por `npm run package:linux:resident`
+usa o processo residente para consultar `latest-linux.yml` por HTTPS, com limite
+de 256 KiB e 30 segundos. Ele verifica mesmo com a janela fechada e anuncia cada
+nova versão uma vez. A aba **Atualizações** lê o histórico salvo e pede ao
+residente a verificação manual pelo canal de controle em stdin/stdout. A
+verificação manual compartilha uma consulta automática em andamento. Somente o
+residente grava `updates.json` nesse modo. O Electron continua responsável pelo
+download, pela verificação do pacote e pela instalação.
+
 `userData/updates.json` guarda tentativas e sucessos separadamente, o próximo
 horário, a versão anunciada e a última versão disponível. A gravação usa arquivo
 temporário e renomeação. Falhas usam intervalos de 5 minutos, 30 minutos e 2 horas;
@@ -94,8 +103,19 @@ autorização na sessão do desktop. O DEB declara `apt`, `pkexec | policykit-1`
 recebem um erro recuperável. `electron-updater` 6.8.9 é dependência de runtime,
 compatível com electron-builder 26.x.
 
-Após uma instalação Linux bem-sucedida, `app.relaunch()` agenda uma única abertura
-e `app.quit()` passa pelo ciclo normal de saída. No Windows/macOS, a biblioteca
+Após uma instalação Linux bem-sucedida no modo padrão, o Electron usa
+`app.relaunch()` no DEB e um processo auxiliar no AppImage. O auxiliar espera o
+Electron sair e reabre o executável com stdin disponível, fora da montagem antiga.
+No modo experimental, o Electron pede o reinício ao residente pelo canal de
+controle. O residente grava o snapshot, espera a janela fechar e encerra a API
+antes de liberar o socket da instância. Um auxiliar iniciado pelo residente
+aguarda a saída do processo anterior e abre o AppImage no caminho instalado ou
+o executável `life-board-app` do DEB. A reabertura conserva o perfil e os
+argumentos de inicialização e abre a janela mesmo quando a sessão começou com
+`--hidden`. Se o snapshot falhar ou a janela não encerrar a tempo, o residente
+mantém a sessão aberta e a aba mostra o erro de atualização.
+
+No Windows/macOS, a biblioteca
 nativa controla a reinicialização. O ciclo de fechamento libera as janelas antes
 do `before-quit` do Squirrel, mesmo com segundo plano ou pomodoro ativo. Antes
 disso, o pomodoro grava um snapshot de recuperação de uso único: sessões
@@ -203,6 +223,24 @@ python3 -m http.server 8957 --bind 127.0.0.1 --directory /tmp/life-board-test/0.
 5. Examine PT/EN, temas claro/escuro, largura de 640 px, foco por teclado,
    confirmação, progresso, retomada da janela e notificação nativa. Para inspecionar
    com CDP, habilite a porta de depuração somente no desktop descartável.
+
+### Processo residente no Linux
+
+O modo experimental continua restrito a `~/.config/life-board-app-mvp` ou a um
+perfil de teste indicado por `--user-data-dir`. Para testar a passagem da 1.5.1,
+copie o perfil da versão anterior para outro diretório e inicie a 1.5.1 com
+`--user-data-dir=/caminho/da/copia`. Use a mesma cópia nas duas versões.
+
+Em um ambiente descartável, teste a passagem da 1.5.1 para um pacote residente
+e desse pacote para uma versão residente mais nova, em cada formato. Use
+`LIFE_BOARD_RESIDENT=1` para os pacotes alvo na configuração temporária acima e
+sirva o feed genérico por HTTPS, com certificado confiável no ambiente de teste.
+O residente lê o mesmo `app-update.yml` do pacote que o Electron. Mantenha o
+AppImage no caminho de instalação e instale o DEB somente numa VM ou num
+contêiner descartável com PolicyKit. Em cada passagem, valide o timer em execução,
+pausado e ocioso, os dados da cópia e a ausência da instância anterior após
+reiniciar. Com a janela fechada, confirme que a notificação aparece uma vez e
+abre **Configurações → Atualizações**.
 
 ### Windows e macOS
 

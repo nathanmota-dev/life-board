@@ -1,6 +1,7 @@
 import type { UpdateRelease, UpdateState } from "../../web/src/types/updates"
 import { DAY, RETRIES, isNewStable, updateError, UpdateFailure } from "./update-state"
 import type { UpdateStore } from "./update-state"
+import type { ResidentClient, UpdateCheck } from "./resident"
 
 export type UpdateDriver = {
   check: () => Promise<UpdateRelease | null>
@@ -15,6 +16,7 @@ export type UpdateOptions = {
   store: UpdateStore
   broadcast: (state: UpdateState) => void
   notify: (version: string) => void
+  resident?: Pick<ResidentClient, "checkUpdates" | "onUpdatesChecked">
 }
 
 /** One instance owned by main, independent of windows and React subscriptions. */
@@ -34,6 +36,7 @@ export class AppUpdates {
       lastAttempt: this.history.lastAttempt, lastSuccess: this.history.lastSuccess,
       release, progress: null, error: null, retryAction: "check",
     }
+    if (options.driver) options.resident?.onUpdatesChecked(this.backgroundCheck)
     this.schedule()
   }
 
@@ -50,7 +53,7 @@ export class AppUpdates {
 
   private schedule() {
     clearTimeout(this.timer)
-    if (this.disposed || !this.options.driver) return
+    if (this.disposed || !this.options.driver || this.options.resident) return
     this.timer = setTimeout(() => {
       if (this.pending || ["ready", "installing", "downloading"].includes(this.state.status)) {
         this.timer = setTimeout(() => this.schedule(), 60_000)
@@ -62,8 +65,36 @@ export class AppUpdates {
   check = (): Promise<UpdateState> => {
     if (this.pending) return this.pending
     if (!this.options.driver || this.disposed || ["ready", "installing"].includes(this.state.status)) return Promise.resolve(this.state)
-    this.pending = this.performCheck().finally(() => { this.pending = null; this.schedule() })
+    const check = this.options.resident ? this.checkFromResident() : this.performCheck()
+    this.pending = check.finally(() => { this.pending = null; this.schedule() })
     return this.pending
+  }
+
+  private async checkFromResident() {
+    this.publish({ status: "checking", error: null, retryAction: "check" })
+    try {
+      const checked = await this.options.resident!.checkUpdates()
+      if (!this.disposed) this.showCheck(checked)
+    } catch (error) {
+      if (!this.disposed) this.publish({ status: "error", error: updateError(error) })
+    }
+    return this.state
+  }
+
+  private backgroundCheck = (checked: UpdateCheck) => {
+    if (this.disposed || this.pending || this.state.status === "ready" ||
+        this.state.status === "installing" || (this.state.status === "error" && this.state.retryAction !== "check")) return
+    this.showCheck(checked)
+  }
+
+  private showCheck({ history, error }: UpdateCheck) {
+    this.history = history
+    const release = history.release && isNewStable(history.release.version, this.options.installedVersion) ? history.release : null
+    this.publish({
+      status: error ? "error" : release ? "available" : "up-to-date",
+      lastAttempt: history.lastAttempt, lastSuccess: history.lastSuccess, release, progress: null,
+      error: error ?? null, retryAction: "check",
+    })
   }
 
   private async performCheck() {

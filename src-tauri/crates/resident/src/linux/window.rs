@@ -115,10 +115,9 @@ impl Window {
         }
     }
 
-    /// The generation of the window that is open, if any.
-    #[cfg(test)]
+    /// The generation of the live window, if any.
     pub fn current(&self) -> Option<u64> {
-        self.running.as_ref().map(|running| running.generation)
+        self.running.as_ref().filter(|running| !*running.gone.borrow()).map(|running| running.generation)
     }
 
     /// Writes `line` to the window of `generation`, if it is still the open one.
@@ -176,6 +175,22 @@ impl Window {
         }
     }
 
+    /// Updates require a clean handoff. Leave a window that refuses to quit running.
+    pub async fn close_for_restart(&mut self, generation: u64) -> std::io::Result<()> {
+        let running = self
+            .running
+            .as_mut()
+            .filter(|running| running.generation == generation)
+            .ok_or_else(|| std::io::Error::other("the window was replaced"))?;
+        running.writer.send(Outgoing::Quit.line()).map_err(std::io::Error::other)?;
+        tokio::time::timeout(self.quit_timeout, running.gone.wait_for(|gone| *gone))
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(std::io::Error::other)?;
+        self.running = None;
+        Ok(())
+    }
+
     fn spawn(&self, route: Option<&str>, activation_token: Option<&str>, controlled: bool) -> std::io::Result<Child> {
         let channel = if controlled { Stdio::piped } else { Stdio::null };
         let mut command = Command::new(&self.binary);
@@ -184,7 +199,6 @@ impl Window {
             .arg(format!("--user-data-dir={}", self.profile.display()))
             // Without it, a window that became the only one would start a second API.
             .env("LIFE_BOARD_RESIDENT_URL", &self.url)
-            .env_remove("APPIMAGE") // Keeps the updater off.
             .stdin(channel())
             .stdout(channel());
         if let Some(route) = route {
@@ -339,7 +353,7 @@ case $mode in
   noisy)
     echo "not a message"; echo '[1]'; echo '{"type":"unknown"}'
     head -c 70000 /dev/zero | tr '\0' x; echo
-    echo '{"type":"hello","version":1}'
+    echo '{"type":"hello","version":2}'
     echo '{"type":"pomodoro-dispatch","id":1,"command":{"type":"start"}}';;
 esac
 while read -r line; do
@@ -485,7 +499,7 @@ done
         fixture.start(None, None).await;
         // The invalid lines and the one over the limit are skipped; `hello` comes through.
         match fixture.next().await {
-            WindowEvent::Message { generation: 1, message: Incoming::Hello { version: 1 } } => {}
+            WindowEvent::Message { generation: 1, message: Incoming::Hello { version: 2 } } => {}
             _ => panic!("expected hello"),
         }
         // The first thing the window reads is the state, then the answer to its request.

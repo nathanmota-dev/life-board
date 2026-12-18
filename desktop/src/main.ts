@@ -155,7 +155,7 @@ if (isSecretKeyExport()) {
     registerStartupSettings(app.getPath("userData"), resident)
     registerDirectoryPicker()
     registerAppLifecycle()
-    registerUpdates()
+    registerUpdates(resident)
     if (residentUrl) {
       ipcMain.handle("capture:get-shortcut", () => null)
     } else {

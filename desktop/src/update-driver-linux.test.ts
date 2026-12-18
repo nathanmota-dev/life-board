@@ -95,6 +95,15 @@ describe("Linux updater regressions", () => {
     expect(lifecycle.restart).not.toHaveBeenCalled()
   })
 
+  it("waits for the resident handoff after the verified installation and propagates failures", async () => {
+    const { driver } = create("deb")
+    await driver.download("1.1.0", vi.fn())
+    const error = Object.assign(new Error("restart refused"), { kind: "installation" })
+    lifecycle.restart.mockRejectedValueOnce(error)
+    await expect(driver.install()).rejects.toBe(error)
+    expect(mocks.execFile.mock.invocationCallOrder[0]).toBeLessThan(lifecycle.restart.mock.invocationCallOrder[0])
+  })
+
   it("preserves an unwritable AppImage and permits download/replacement after permissions are restored", async () => {
     const installed = join(directory, "life-board.AppImage")
     writeFileSync(installed, "old app", { mode: 0o555 })

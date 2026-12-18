@@ -1,28 +1,39 @@
 //! What the resident process does for each thing that happens: a tray or notification click,
 //! the timer's events, and what the window says or does.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use life_board_api::services::pomodoro::timer::State;
+use life_board_api::services::pomodoro::timer::{State, Status};
 use life_board_api::services::pomodoro::{Completion, Event, PomodoroService};
-use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::control::{Incoming, Outgoing, PROTOCOL_VERSION};
 use super::lifecycle::{self, Decision};
 use super::locale::{self, Language};
 use super::notification::{Notification, Notifier};
+use super::now_ms;
+use super::restart::{Handoff, Restart};
 use super::sound::Chime;
 use super::startup::Startup;
-use super::tray::Action;
+use super::tray::{Action, AppTray, View};
+use super::updates::{Checked, Updates};
 use super::window::{Closed, Window, WindowEvent};
 
 const POMODORO_ROUTE: &str = "/pomodoro";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Flow {
+enum Flow {
     Continue,
     Quit,
+}
+
+pub struct ShellEvents {
+    pub actions: UnboundedReceiver<Action>,
+    pub timer: broadcast::Receiver<Event>,
+    pub window: UnboundedReceiver<WindowEvent>,
 }
 
 pub struct Shell {
@@ -60,7 +71,65 @@ impl Shell {
         Self { language, timer: pomodoro.state(), window, pomodoro, profile, startup, chime, notifications }
     }
 
-    pub async fn action(&mut self, action: Action) -> Flow {
+    pub async fn run(
+        &mut self,
+        tray: &ksni::Handle<AppTray>,
+        mut view: View,
+        mut events: ShellEvents,
+        mut updates: Updates,
+        restart: Option<&Restart>,
+        socket: &Path,
+    ) -> std::io::Result<Option<Handoff>> {
+        let mut terminate = signal(SignalKind::terminate())?;
+        let mut interrupt = signal(SignalKind::interrupt())?;
+        let handoff = loop {
+            let flow = tokio::select! {
+                request = events.actions.recv() => match request {
+                    Some(action) => self.action(action).await,
+                    None => Flow::Quit,
+                },
+                event = events.timer.recv() => self.timer_event(event),
+                checked = updates.next() => {
+                    self.updates_checked(checked);
+                    Flow::Continue
+                },
+                event = events.window.recv() => match event {
+                    Some(WindowEvent::Message { generation, message: Incoming::UpdatesCheck { id } }) => {
+                        if self.window.current() == Some(generation) && let Some(checked) = updates.request(generation, id) {
+                            self.updates_checked(checked);
+                        }
+                        Flow::Continue
+                    }
+                    Some(WindowEvent::Message { generation, message: Incoming::Restart { id } }) => {
+                        if self.window.current() == Some(generation) {
+                            match begin_restart(restart, socket, &self.pomodoro, &mut self.window, generation).await {
+                                Ok(handoff) => break Some(handoff),
+                                Err(error) => self.window.send(generation, Outgoing::RestartFailed { id, error }.line()),
+                            }
+                        }
+                        Flow::Continue
+                    }
+                    Some(event) => self.window_event(event),
+                    None => Flow::Quit,
+                },
+                // Redraws the time left; the service completes the phase.
+                () = tokio::time::sleep(Duration::from_secs(1)), if self.timer.status == Status::Running => Flow::Continue,
+                _ = terminate.recv() => Flow::Quit,
+                _ = interrupt.recv() => Flow::Quit,
+            };
+            if flow == Flow::Quit {
+                break None;
+            }
+            let next = View::new(&self.timer, now_ms(), self.language);
+            if next != view {
+                view = next.clone();
+                tray.update(|tray| tray.view = next).await;
+            }
+        };
+        Ok(handoff)
+    }
+
+    async fn action(&mut self, action: Action) -> Flow {
         match action {
             Action::Open { route, activation_token } => self.window.open(route, activation_token),
             Action::Timer(command) => {
@@ -73,7 +142,7 @@ impl Shell {
         Flow::Continue
     }
 
-    pub fn timer_event(&mut self, event: Result<Event, RecvError>) -> Flow {
+    fn timer_event(&mut self, event: Result<Event, RecvError>) -> Flow {
         match event {
             Ok(Event::State(state)) => self.timer = state,
             Ok(Event::Completed(completion)) => self.completed(completion),
@@ -100,7 +169,36 @@ impl Shell {
         }
     }
 
-    pub fn window_event(&mut self, event: WindowEvent) -> Flow {
+    fn updates_checked(&self, checked: Checked) {
+        if let Some(generation) = self.window.current() {
+            let mut replied = false;
+            for (_, id) in checked.requests.iter().filter(|(request_generation, _)| *request_generation == generation) {
+                self.window.send(
+                    generation,
+                    Outgoing::UpdatesChecked { id: Some(*id), history: checked.history.clone(), error: checked.error }
+                        .line(),
+                );
+                replied = true;
+            }
+            if !replied {
+                self.window.send(
+                    generation,
+                    Outgoing::UpdatesChecked { id: None, history: checked.history, error: checked.error }.line(),
+                );
+            }
+        }
+        if let Some(version) = checked.notify {
+            self.notify(Notification {
+                title: locale::t(self.language, "notify.updateTitle", &[]),
+                body: locale::t(self.language, "notify.updateBody", &[("version", &version)]),
+                route: Some("/settings?tab=updates".into()),
+                silent: false,
+                sound_file: None,
+            });
+        }
+    }
+
+    fn window_event(&mut self, event: WindowEvent) -> Flow {
         match event {
             WindowEvent::Message { generation, message } => self.message(generation, message),
             WindowEvent::Exited { generation, status } => {
@@ -144,6 +242,8 @@ impl Shell {
             Incoming::Opened => self.window.opened(generation),
             Incoming::FocusRefused => self.window.focus_again(),
             Incoming::Quit => return Flow::Quit,
+            // The main loop handles updates and restart, which also controls the API and socket.
+            Incoming::UpdatesCheck { .. } | Incoming::Restart { .. } => {}
         }
         Flow::Continue
     }
@@ -163,4 +263,29 @@ impl Shell {
         };
         self.window.send(generation, answer.line());
     }
+}
+
+async fn begin_restart(
+    restart: Option<&Restart>,
+    socket: &Path,
+    pomodoro: &PomodoroService,
+    window: &mut Window,
+    generation: u64,
+) -> Result<Handoff, &'static str> {
+    let handoff = restart.ok_or("installation")?.prepare(socket).map_err(|error| {
+        tracing::warn!("preparing the update relaunch failed: {error}");
+        "installation"
+    })?;
+    pomodoro.preserve_for_update().await.map_err(|error| {
+        tracing::warn!("saving the timer for update failed: {error}");
+        "storage"
+    })?;
+    if let Err(error) = window.close_for_restart(generation).await {
+        tracing::warn!("closing the window for update failed: {error}");
+        if let Err(error) = pomodoro.cancel_update().await {
+            tracing::warn!("removing the update snapshot failed: {error}");
+        }
+        return Err("installation");
+    }
+    Ok(handoff)
 }

@@ -106,7 +106,10 @@ describe("resident process (MVP)", () => {
   const read = (name: string) => readFileSync(join(out, name), "utf8")
   const pack = () => afterPack({
     arch: 1, electronPlatformName: "linux", appOutDir: out,
-    packager: { executableName: "life-board-app", projectDir: root, getResourcesDir: (dir: string) => join(dir, "resources") },
+    packager: {
+      executableName: "life-board-app", projectDir: root, appInfo: { version: "2.3.4" },
+      getResourcesDir: (dir: string) => join(dir, "resources"),
+    },
   })
 
   beforeEach(() => {
@@ -130,6 +133,7 @@ describe("resident process (MVP)", () => {
     await pack()
     expect(read("life-board-app")).toBe("electron")
     expect(existsSync(join(out, "life-board-window"))).toBe(false)
+    expect(existsSync(join(out, "resources", "resident-version"))).toBe(false)
   })
 
   it.runIf(process.platform === "linux")("takes the main executable's name when asked to", async () => {
@@ -137,6 +141,7 @@ describe("resident process (MVP)", () => {
     await pack()
     expect(read("life-board-app")).toBe("resident")
     expect(read("life-board-window")).toBe("electron")
+    expect(read("resources/resident-version")).toBe("2.3.4\n")
   })
 
   it("leaves the package untouched without its binary", () => {
