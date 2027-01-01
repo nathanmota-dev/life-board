@@ -446,13 +446,14 @@ async fn the_scheduler_syncs_while_connected_and_stops() {
     let ctx = connected().await;
     ctx.api.lists(vec![timed(&ctx, "a", "Scheduled", 5)]);
     let scheduler = ctx.service.start_scheduler(Duration::from_millis(10), Duration::from_millis(20));
-    for _ in 0..200 {
-        if ctx.api.listings().len() >= 2 {
-            break;
+    // The first import must finish on the database worker before the next round starts.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while ctx.api.listings().len() < 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(ctx.api.listings().len() >= 2);
+    })
+    .await
+    .expect("expected two scheduled Google Calendar listings within 30 seconds");
     assert_eq!(titles(&alive(&ctx.db.db).await), ["Scheduled"]);
 
     scheduler.stop();
