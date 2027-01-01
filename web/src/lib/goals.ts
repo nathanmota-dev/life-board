@@ -2,6 +2,7 @@ import { formatDate, fromDateInput, fromDayKey, toDateInput } from "@/lib/dates"
 import { i18n } from "@/lib/i18n"
 import {
   GOAL_DOMAINS,
+  GOAL_PRIORITIES,
   GOAL_STATUSES,
   type Goal,
   type GoalBreakdown,
@@ -11,6 +12,7 @@ import {
   type GoalGroup,
   type GoalInput,
   type GoalLayout,
+  type GoalPriority,
   type GoalProgressHistory,
   type GoalRisk,
   type GoalStatus,
@@ -40,6 +42,10 @@ export const GOAL_DOMAIN_COLORS: Record<GoalDomain, string> = {
   personal: "var(--chart-5)",
 }
 
+export function getGoalPriorityOptions(): SelectOption<GoalPriority>[] {
+  return GOAL_PRIORITIES.map((value) => ({ value, label: i18n.t(`priorities.${value}`) }))
+}
+
 export function getGoalStatusOptions(): SelectOption<GoalStatus>[] {
   return GOAL_STATUSES.map((value) => ({ value, label: i18n.t(`goalStatuses.${value}`) }))
 }
@@ -49,7 +55,7 @@ export function getGoalDomainOptions() {
 }
 
 export function emptyGoalValues(): GoalFormValues {
-  return { title: "", why: "", domain: "personal", startAt: "", targetAt: "", milestones: "", linkedTaskIds: [], linkedHabitIds: [] }
+  return { title: "", why: "", domain: "personal", priority: "none", startAt: "", targetAt: "", milestones: "", linkedTaskIds: [], linkedHabitIds: [] }
 }
 
 export function goalToValues(goal: Goal): GoalFormValues {
@@ -57,6 +63,7 @@ export function goalToValues(goal: Goal): GoalFormValues {
     title: goal.title,
     why: goal.why ?? "",
     domain: goal.domain,
+    priority: goal.priority,
     startAt: toDateInput(goal.startAt),
     targetAt: toDateInput(goal.targetAt),
     milestones: "",
@@ -70,6 +77,7 @@ export function valuesToGoalInput(values: GoalFormValues): GoalInput {
     title: values.title.trim(),
     why: values.why.trim() || null,
     domain: values.domain,
+    priority: values.priority,
     startAt: fromDateInput(values.startAt),
     targetAt: fromDateInput(values.targetAt),
     milestones: values.milestones
@@ -82,16 +90,30 @@ export function valuesToGoalInput(values: GoalFormValues): GoalInput {
   }
 }
 
-export function countGoals(goals: Goal[]) {
-  return goals.reduce<Record<GoalStatus, number>>(
-    (counts, goal) => ({ ...counts, [goal.status]: counts[goal.status] + 1 }),
-    { active: 0, paused: 0, completed: 0, abandoned: 0 },
+export function isClosed(goal: Goal) {
+  return goal.status === "completed" || goal.status === "abandoned"
+}
+
+/** "30 de jun.", with the year only when it isn't the current one. */
+export function shortGoalDate(date: string, today: Date = new Date()) {
+  const sameYear = new Date(date).getFullYear() === today.getFullYear()
+  return formatDate(date, { day: "numeric", month: "short", ...(sameYear ? {} : { year: "numeric" }) })
+}
+
+/** Open goals first, then by priority, then by target date (undated last). */
+export function sortGoals(goals: Goal[]): Goal[] {
+  const time = (goal: Goal) => (goal.targetAt ? new Date(goal.targetAt).getTime() : Number.MAX_SAFE_INTEGER)
+  return [...goals].sort(
+    (a, b) =>
+      GOAL_STATUSES.indexOf(a.status) - GOAL_STATUSES.indexOf(b.status) ||
+      GOAL_PRIORITIES.indexOf(a.priority) - GOAL_PRIORITIES.indexOf(b.priority) ||
+      time(a) - time(b),
   )
 }
 
-/** Goals that are at risk or overdue. */
-export function countAtRisk(goals: Goal[]) {
-  return goals.filter((goal) => goal.risk !== null).length
+/** Every domain, including the empty ones, with its goals sorted for the checklist. */
+export function checklistGroups(goals: Goal[]): GoalGroup[] {
+  return GOAL_DOMAINS.map((domain) => ({ domain, goals: sortGoals(goals.filter((goal) => goal.domain === domain)) }))
 }
 
 /** Domains in their usual order, skipping empty ones. */
@@ -178,9 +200,9 @@ export const GOAL_LAYOUT_STORAGE_KEY = "life-board-goals-layout"
 
 export function readGoalLayout(): GoalLayout {
   try {
-    return window.localStorage.getItem(GOAL_LAYOUT_STORAGE_KEY) === "timeline" ? "timeline" : "grid"
+    return window.localStorage.getItem(GOAL_LAYOUT_STORAGE_KEY) === "timeline" ? "timeline" : "list"
   } catch {
-    return "grid"
+    return "list"
   }
 }
 

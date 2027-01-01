@@ -1,8 +1,8 @@
 use life_board_api::db::Db;
 use life_board_api::db::columns::Timestamp;
 use life_board_api::db::schema::goals::{
-    Goal, GoalDomain, GoalProgressMode, GoalProgressSnapshot, GoalStatus, NewGoal, NewGoalProgressSnapshot,
-    insert_goals, insert_snapshots,
+    Goal, GoalDomain, GoalPriority, GoalProgressMode, GoalProgressSnapshot, GoalStatus, NewGoal,
+    NewGoalProgressSnapshot, insert_goals, insert_snapshots,
 };
 use life_board_api::db::schema::habits::{NewHabit, NewHabitLog, insert_habits, insert_logs};
 use life_board_api::db::schema::tasks::{self, NewTask, TaskStatus};
@@ -31,6 +31,7 @@ fn goal_with(extra: impl FnOnce(&mut Goal)) -> Goal {
         title: "Goal".into(),
         why: None,
         domain: GoalDomain::Personal,
+        priority: GoalPriority::None,
         status: GoalStatus::Active,
         start_at: Some(local_day(2026, 10, 1)),
         target_at: Some(local_day(2026, 10, 31)),

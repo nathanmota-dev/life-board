@@ -58,6 +58,7 @@ impl GoalsService {
                         title: input.title,
                         why: input.why.flatten(),
                         domain: input.domain,
+                        priority: input.priority,
                         start_at: input.start_at.flatten(),
                         target_at: input.target_at.flatten(),
                         color: input.color,
@@ -112,6 +113,7 @@ impl GoalsService {
         set.maybe("title", input.title)
             .maybe("why", input.why)
             .maybe("domain", input.domain.map(enum_value))
+            .maybe("priority", input.priority.map(enum_value))
             .maybe("start_at", input.start_at.map(time_opt))
             .maybe("target_at", input.target_at.map(time_opt))
             .maybe("color", input.color)

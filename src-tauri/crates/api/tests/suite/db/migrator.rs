@@ -12,9 +12,9 @@ const FIRST_RUST_MIGRATION: &str = "0009";
 /// Tables those migrations created.
 const RUST_TABLES: [&str; 2] = ["google_settings", "pages"];
 /// Objects those migrations added to Node-era tables: `calendar_events` gained columns
-/// (so its `CREATE TABLE` text differs) and two indexes.
-const RUST_ALTERED_OBJECTS: [&str; 3] =
-    ["calendar_events", "calendar_events_external_idx", "calendar_events_sync_state_idx"];
+/// (so its `CREATE TABLE` text differs) and two indexes; `goals` gained a column.
+const RUST_ALTERED_OBJECTS: [&str; 4] =
+    ["calendar_events", "calendar_events_external_idx", "calendar_events_sync_state_idx", "goals"];
 
 #[derive(Deserialize)]
 struct Journal {

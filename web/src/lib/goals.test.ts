@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest"
 import {
-  countAtRisk,
+  checklistGroups,
   formatBreakdown,
   GOAL_DOMAIN_COLORS,
   GOAL_LAYOUT_STORAGE_KEY,
@@ -10,6 +10,8 @@ import {
   progressSeries,
   readGoalLayout,
   saveGoalLayout,
+  shortGoalDate,
+  sortGoals,
   timelineBar,
   timelinePosition,
   timelineScale,
@@ -61,8 +63,29 @@ describe("timeline scale", () => {
 })
 
 describe("goal helpers", () => {
-  it("counts goals at risk or overdue", () => {
-    expect(countAtRisk([goalFixture(), goalFixture({ risk: "at_risk" }), goalFixture({ risk: "overdue" })])).toBe(2)
+  it("sorts by status, then priority, then target date", () => {
+    const target = (day: number) => new Date(2026, 10, day).toISOString()
+    const goals = [
+      goalFixture({ id: "done", status: "completed", priority: "high" }),
+      goalFixture({ id: "undated", priority: "high", targetAt: null }),
+      goalFixture({ id: "none" }),
+      goalFixture({ id: "late", priority: "high", targetAt: target(20) }),
+      goalFixture({ id: "paused", status: "paused", priority: "high" }),
+      goalFixture({ id: "low", priority: "low" }),
+      goalFixture({ id: "soon", priority: "high", targetAt: target(5) }),
+    ]
+    expect(sortGoals(goals).map((goal) => goal.id)).toEqual(["soon", "late", "undated", "low", "none", "paused", "done"])
+  })
+
+  it("keeps empty domains in the checklist", () => {
+    const groups = checklistGroups([goalFixture({ domain: "career" })])
+    expect(groups.map((group) => [group.domain, group.goals.length])).toEqual([["health", 0], ["career", 1], ["learning", 0], ["relationships", 0], ["personal", 0]])
+  })
+
+  it("shows the year only when it isn't the current one", () => {
+    const today = new Date(2026, 9, 15)
+    expect(shortGoalDate(new Date(2026, 11, 31).toISOString(), today)).not.toContain("2026")
+    expect(shortGoalDate(new Date(2027, 0, 1).toISOString(), today)).toContain("2027")
   })
 
   it("formats the progress breakdown", () => {
@@ -89,12 +112,12 @@ describe("goal helpers", () => {
   })
 
   it("sends start dates and linked habits from the form", () => {
-    const input = valuesToGoalInput({ title: " Read ", why: "", domain: "learning", startAt: "2026-10-01", targetAt: "", milestones: "A\n\nB", linkedTaskIds: [], linkedHabitIds: ["h1"] })
-    expect(input).toMatchObject({ title: "Read", why: null, startAt: new Date(2026, 9, 1).toISOString(), targetAt: null, linkedHabitIds: ["h1"], milestones: [{ title: "A" }, { title: "B" }] })
+    const input = valuesToGoalInput({ title: " Read ", why: "", domain: "learning", priority: "high", startAt: "2026-10-01", targetAt: "", milestones: "A\n\nB", linkedTaskIds: [], linkedHabitIds: ["h1"] })
+    expect(input).toMatchObject({ title: "Read", why: null, priority: "high", startAt: new Date(2026, 9, 1).toISOString(), targetAt: null, linkedHabitIds: ["h1"], milestones: [{ title: "A" }, { title: "B" }] })
   })
 
   it("remembers the layout", () => {
-    expect(readGoalLayout()).toBe("grid")
+    expect(readGoalLayout()).toBe("list")
     saveGoalLayout("timeline")
     expect(localStorage.getItem(GOAL_LAYOUT_STORAGE_KEY)).toBe("timeline")
     expect(readGoalLayout()).toBe("timeline")

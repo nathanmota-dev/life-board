@@ -115,7 +115,7 @@ uma página exige atualizar esse inventário e seus testes funcionais.
 | `tasks` | Formulário, compositor, notas, checklist, conclusão/reabertura, quadro/lista, filtros, busca, cores, prazos, fixação, arraste, arquivo e desfazer |
 | `task-views` | Filtros de hoje/próximas/algum dia, limpar prazo, expandir/recolher itens concluídos e reabertura |
 | `projects` | Formulário e criação rápida, edição/detalhes, pausa/motivo/histórico, arraste, WIP, concluídos, arquivo/restauração e desfazer |
-| `goals` | Cadastro, edição, exclusão, vínculos, marcos/prazos, progresso automático/manual, áreas/status, agrupamento, timeline e risco |
+| `goals` | Cadastro, edição, exclusão, vínculos, marcos/prazos, progresso automático/manual, status, lista por área, criação rápida, prioridade, conclusão, etapas na lista, timeline e atraso |
 | `habits-mood` | Hábitos personalizados, check-ins, progresso, desfazer, edição/exclusão, filtros e períodos; humor diário, atualização/exclusão e painel |
 | `thoughts-tags-activity` | Ideias, fixação, busca, edição/exclusão, paginação; vínculos/backlinks, etiquetas e atividade entre módulos |
 | `calendar-files` | Criação pelo botão e pela grade, detalhes (título, local, cor, dia inteiro), exclusão e desfazer, arraste, sobreposição, semana/mês/agenda, edição pelo painel; quadros, uploads múltiplos, miniaturas, bytes, metadados e exclusão |

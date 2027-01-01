@@ -36,3 +36,28 @@ async fn upgrades_from_before_keeping_manual_progress_and_starting_new_goals_in_
     drop(service);
     upgraded.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn upgrades_from_before_0013_keeping_goals_without_a_priority() {
+    let dir = temp_dir("goals-priority-migration-");
+    let path = dir.path().join("legacy.db");
+    let legacy = Db::open_with(&path, migrations_before("0013")).await.unwrap();
+    legacy
+        .call(|conn| {
+            conn.execute_batch(
+                "INSERT INTO goals (id, title, why, domain, status, progress, progress_mode, linked_task_ids, linked_thought_ids, linked_habit_ids, created_at, updated_at) VALUES ('books', 'Read books', 'Learn more', 'learning', 'paused', 60, 'manual', '[]', '[]', '[\"h1\"]', 1792195200000, 1792195200000);",
+            )
+        })
+        .await
+        .unwrap();
+    legacy.close().await.unwrap();
+
+    let upgraded = Db::open(&path).await.unwrap();
+    let goals = GoalsService::new(upgraded.clone()).list(Utc::now()).await.unwrap();
+    assert_eq!(goals.len(), 1);
+    assert_match(
+        &to_json(&goals[0]),
+        &json!({ "title": "Read books", "why": "Learn more", "domain": "learning", "priority": "none", "status": "paused", "progress": 60, "linkedHabitIds": ["h1"] }),
+    );
+    upgraded.close().await.unwrap();
+}

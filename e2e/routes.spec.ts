@@ -11,7 +11,7 @@ const content: Record<string, [string, string]> = {
   dashboard: ["Nenhum evento hoje", "Seed event"], inbox: ["Caixa de entrada vazia", "Seed inbox task"],
   activity: ["Nada por aqui ainda", "Seed thought"], tags: ["Nenhuma etiqueta ainda", "Seed thought"],
   thoughts: ["Nenhuma ideia ainda", "Seed thought"], tasks: ["Nada por aqui", "Seed task"],
-  calendar: ["Novo evento", "Seed event"], goals: ["Nenhuma meta por aqui", "Seed goal"],
+  calendar: ["Novo evento", "Seed event"], goals: ["Relacionamentos", "Seed goal"],
   projects: ["Nenhum projeto ainda", "Seed project"], habits: ["Nenhum hábito ainda", "Seed water"],
   github: ["Conecte sua conta do GitHub", "Synthetic pull request"],
   pages: ["Selecione ou crie uma página", "Selecione ou crie uma página"],

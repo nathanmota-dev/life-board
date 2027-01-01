@@ -9,7 +9,7 @@ import { TaskPicker } from "@/components/thoughts/task-picker"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useCreateGoal, useUpdateGoal } from "@/hooks/queries/use-goals"
-import { emptyGoalValues, getGoalDomainOptions, goalToValues, valuesToGoalInput } from "@/lib/goals"
+import { emptyGoalValues, getGoalDomainOptions, getGoalPriorityOptions, goalToValues, valuesToGoalInput } from "@/lib/goals"
 import type { GoalFormDialogProps, GoalFormValues } from "@/types/goal"
 
 export function GoalFormDialog({ open, goal, onOpenChange }: GoalFormDialogProps) {
@@ -47,9 +47,14 @@ export function GoalFormDialog({ open, goal, onOpenChange }: GoalFormDialogProps
       <FormField label={t("goals.whyItMatters")} htmlFor="goal-why">
         <Textarea id="goal-why" rows={2} value={values.why} onChange={(event) => set("why", event.target.value)} />
       </FormField>
-      <FormField label={t("goals.area")} htmlFor="goal-domain">
-        <SelectField id="goal-domain" value={values.domain} options={getGoalDomainOptions()} onChange={(domain) => set("domain", domain)} />
-      </FormField>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <FormField label={t("goals.area")} htmlFor="goal-domain">
+          <SelectField id="goal-domain" value={values.domain} options={getGoalDomainOptions()} onChange={(domain) => set("domain", domain)} />
+        </FormField>
+        <FormField label={t("goals.priority")} htmlFor="goal-priority">
+          <SelectField id="goal-priority" value={values.priority} options={getGoalPriorityOptions()} onChange={(priority) => set("priority", priority)} />
+        </FormField>
+      </div>
       <div className="grid gap-3 sm:grid-cols-2">
         <FormField label={t("goals.startDate")} htmlFor="goal-start">
           <DatePicker id="goal-start" clearable value={values.startAt} max={values.targetAt || undefined} onChange={(day) => set("startAt", day)} />

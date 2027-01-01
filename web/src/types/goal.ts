@@ -1,9 +1,11 @@
 export const GOAL_STATUSES = ["active", "paused", "completed", "abandoned"] as const
 export const GOAL_DOMAINS = ["health", "career", "learning", "relationships", "personal"] as const
+export const GOAL_PRIORITIES = ["high", "medium", "low", "none"] as const
 export const GOAL_PROGRESS_MODES = ["auto", "manual"] as const
 
 export type GoalStatus = (typeof GOAL_STATUSES)[number]
 export type GoalDomain = (typeof GOAL_DOMAINS)[number]
+export type GoalPriority = (typeof GOAL_PRIORITIES)[number]
 export type GoalProgressMode = (typeof GOAL_PROGRESS_MODES)[number]
 export type GoalRisk = "at_risk" | "overdue" | null
 
@@ -19,6 +21,7 @@ export type Goal = {
   title: string
   why: string | null
   domain: GoalDomain
+  priority: GoalPriority
   status: GoalStatus
   startAt: string | null
   targetAt: string | null
@@ -52,6 +55,7 @@ export type GoalInput = {
   title: string
   why?: string | null
   domain?: GoalDomain
+  priority?: GoalPriority
   startAt?: string | null
   targetAt?: string | null
   linkedTaskIds?: string[]
@@ -77,14 +81,13 @@ export type GoalProgressFilters = { from?: string; to?: string }
 
 export type GoalChartPoint = { day: string; label: string; progress: number | null }
 
-export type GoalView = "all" | GoalStatus
-export type GoalDomainFilter = "all" | GoalDomain
-export type GoalLayout = "grid" | "timeline"
+export type GoalLayout = "list" | "timeline"
 
 export type GoalFormValues = {
   title: string
   why: string
   domain: GoalDomain
+  priority: GoalPriority
   startAt: string
   targetAt: string
   milestones: string
@@ -101,13 +104,21 @@ export type TimelineScale = { start: number; end: number; months: TimelineMonth[
 
 export type TimelineBar = { left: number; width: number }
 
-export type GoalCardProps = { goal: Goal; onOpen: (goal: Goal) => void }
+export type GoalActionHandlers = { onOpen: (goal: Goal) => void; onEdit: (goal: Goal) => void }
 
-export type GoalGridProps = { goals: Goal[]; grouped: boolean; onOpen: (goal: Goal) => void }
+export type GoalListProps = GoalActionHandlers & { goals: Goal[] }
 
-export type GoalCardListProps = { goals: Goal[]; onOpen: (goal: Goal) => void }
+export type GoalRowProps = GoalActionHandlers & { goal: Goal }
 
-export type GoalStatsProps = { goals: Goal[] }
+export type GoalRowMenuProps = { goal: Goal; onEdit: (goal: Goal) => void }
+
+export type GoalRowMilestonesProps = { goal: Goal }
+
+export type GoalCheckboxProps = { goal: Goal }
+
+export type GoalPriorityFlagProps = { goal: Goal }
+
+export type GoalQuickAddProps = { domain: GoalDomain }
 
 export type GoalFormDialogProps = { open: boolean; goal: Goal | null; onOpenChange: (open: boolean) => void }
 
@@ -145,18 +156,12 @@ export type GoalTimelineAxisProps = { scale: TimelineScale }
 
 export type GoalUndatedListProps = { goals: Goal[]; onOpen: (goal: Goal) => void }
 
-export type GoalsToolbarProps = {
-  goals: Goal[]
-  view: GoalView
-  onViewChange: (view: GoalView) => void
-  domain: GoalDomainFilter
-  onDomainChange: (domain: GoalDomainFilter) => void
+export type GoalsHeaderProps = {
+  showClosed: boolean
+  onShowClosedChange: (showClosed: boolean) => void
   layout: GoalLayout
   onLayoutChange: (layout: GoalLayout) => void
-  grouped: boolean
-  onGroupedChange: (grouped: boolean) => void
+  onNew: () => void
 }
-
-export type GoalDomainFilterProps = { value: GoalDomainFilter; onChange: (value: GoalDomainFilter) => void }
 
 export type GoalDialogState = { open: boolean; goal: Goal | null }

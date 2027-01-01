@@ -20,6 +20,11 @@ string_enum! {
 }
 
 string_enum! {
+    /// `GOAL_PRIORITIES`.
+    pub enum GoalPriority { None = "none", Low = "low", Medium = "medium", High = "high" }
+}
+
+string_enum! {
     /// `GOAL_PROGRESS_MODES`.
     pub enum GoalProgressMode { Auto = "auto", Manual = "manual" }
 }
@@ -31,6 +36,7 @@ pub struct Goal {
     pub title: String,
     pub why: Option<String>,
     pub domain: GoalDomain,
+    pub priority: GoalPriority,
     pub status: GoalStatus,
     #[serde(with = "js_date_opt")]
     pub start_at: Option<Timestamp>,
@@ -86,13 +92,14 @@ pub struct GoalProgressSnapshot {
     pub updated_at: Timestamp,
 }
 
-/// Defaults: domain personal, status active, color "#a855f7", progress 0, mode auto.
+/// Defaults: domain personal, priority none, status active, color "#a855f7", progress 0, mode auto.
 #[derive(Debug, Clone, Default)]
 pub struct NewGoal {
     pub id: String,
     pub title: String,
     pub why: Option<String>,
     pub domain: Option<GoalDomain>,
+    pub priority: Option<GoalPriority>,
     pub status: Option<GoalStatus>,
     pub start_at: Option<Timestamp>,
     pub target_at: Option<Timestamp>,
@@ -139,6 +146,7 @@ impl Goal {
             title: row.get("title")?,
             why: row.get("why")?,
             domain: row.get("domain")?,
+            priority: row.get("priority")?,
             status: row.get("status")?,
             start_at: get_timestamp_opt(row, "start_at")?,
             target_at: get_timestamp_opt(row, "target_at")?,
@@ -190,12 +198,13 @@ impl GoalProgressSnapshot {
 pub fn insert_goal(conn: &rusqlite::Connection, row: NewGoal) -> rusqlite::Result<Goal> {
     let now = clock::now();
     conn.query_row(
-        "INSERT INTO goals (id, title, why, domain, status, start_at, target_at, completed_at, color, progress, progress_mode, linked_task_ids, linked_thought_ids, linked_habit_ids, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
+        "INSERT INTO goals (id, title, why, domain, priority, status, start_at, target_at, completed_at, color, progress, progress_mode, linked_task_ids, linked_thought_ids, linked_habit_ids, created_at, updated_at, deleted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *",
         params![
             row.id,
             row.title,
             row.why,
             row.domain.unwrap_or(GoalDomain::Personal),
+            row.priority.unwrap_or(GoalPriority::None),
             row.status.unwrap_or(GoalStatus::Active),
             row.start_at.map(to_millis),
             row.target_at.map(to_millis),

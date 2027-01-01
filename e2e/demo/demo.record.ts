@@ -75,11 +75,11 @@ async function tour(workspace: Workspace, director: Director) {
   await director.wait(800)
 
   await director.go(workspace, "Metas", "Metas: progresso por etapas, tarefas e hábitos")
-  await director.click(page.getByRole("button", { name: /Correr uma meia maratona/ }))
+  await director.click(page.getByRole("button", { name: "Correr uma meia maratona", exact: true }))
   await director.click(page.getByRole("dialog").getByRole("checkbox", { name: "Concluir Correr 5 km sem parar" }))
   await director.wait(700)
   await page.keyboard.press("Escape")
-  await director.click(page.getByRole("tab", { name: "Linha do tempo", exact: true }))
+  await director.click(page.getByRole("button", { name: "Linha do tempo", exact: true }))
   await director.wait(900)
 
   await director.go(workspace, "Projetos", "Projetos: um quadro kanban da ideia à conclusão")
