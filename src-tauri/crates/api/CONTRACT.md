@@ -74,9 +74,9 @@ is under `/api`. `GET` routes also answer `HEAD`.
 | | `GET /api/github/prs` | `ListPrsQuery` | `200 { items }` |
 | | `GET /api/github/issues` | `ListIssuesQuery` | `200 { items }` |
 | google | `GET /api/google/status` | — | `200 { connected, email, available, pending, reauthRequired, lastSyncAt, lastSyncError, pendingChanges, lastConflict }`; `available` is false when the build has no OAuth client |
-| | `POST /api/google/connect` | — | `200 { authUrl }`; `400 missing_credentials` when the build has no OAuth client |
+| | `POST /api/google/connect` | `StartConnectQuery` (`language`: `pt`/`en`) | `200 { authUrl }`; `400 missing_credentials` when the build has no OAuth client |
 | | `DELETE /api/google/connect` | — | `200 { ok: true }` |
-| | `GET /api/google/oauth/callback` | `code`, `state`, `error` | `200` HTML page; errors are `400`/`502` HTML pages |
+| | `GET /api/google/oauth/callback` | `code`, `state`, `error` | `200` HTML page; errors are `400`/`502` HTML pages, in the connect `language`, else the `Accept-Language` |
 | | `DELETE /api/google/disconnect` | — | `200 { ok: true }`; deletes the imported events and unlinks the local ones |
 | | `POST /api/google/sync` | — | `200 { imported, updated, removed }`; `409 not_connected` |
 | file-boards | `GET /api/file-boards` | — | `200 { items }` |

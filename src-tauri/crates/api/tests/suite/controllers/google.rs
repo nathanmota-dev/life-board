@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
-use axum::http::StatusCode;
+use axum::body::Body;
 use axum::http::request::Parts;
+use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use life_board_api::plugins::auth::Authenticator;
 use serde_json::json;
@@ -20,7 +21,11 @@ async fn app(fake: &Arc<FakeGoogle>) -> TestApp {
 
 /// `POST /google/connect`, returning the flow's `state`.
 async fn start(ctx: &TestApp) -> String {
-    let started = ctx.post_empty("/api/google/connect").await;
+    start_at(ctx, "/api/google/connect").await
+}
+
+async fn start_at(ctx: &TestApp, uri: &str) -> String {
+    let started = ctx.post_empty(uri).await;
     assert_eq!(started.status(), 200, "{}", started.text());
     state_of(started.json()["authUrl"].as_str().unwrap())
 }
@@ -61,8 +66,10 @@ async fn connects_through_the_callback_and_disconnects() {
     assert_eq!(ctx.get("/api/google/status").await.json()["pending"], true);
 
     let page = ctx.get(&format!("/api/google/oauth/callback?code=4%2Fcode&state={state}&scope=x")).await;
-    assert_page(&page, 200, "Conectado. Você pode voltar ao Life Board.");
-    assert!(page.text().contains("Connected. You can go back to Life Board."));
+    assert_page(&page, 200, "Google Calendar connected");
+    assert!(page.text().contains("You can close this tab and go back to Life Board."));
+    assert!(page.text().contains("<html lang=\"en\">"));
+    assert!(!page.text().contains("Você"), "{}", page.text());
     let status = ctx.get("/api/google/status").await.json();
     assert_match(&status, &json!({ "connected": true, "email": EMAIL, "pending": false }));
     assert!(!status.to_string().contains(REFRESH_TOKEN));
@@ -97,7 +104,8 @@ async fn answers_error_pages_for_denied_forged_and_incomplete_callbacks() {
     assert_page(&forged, 400, "invalid_state");
     let missing = ctx.get("/api/google/oauth/callback").await;
     assert_page(&missing, 400, "missing_code");
-    assert!(missing.text().contains("Não foi possível conectar o Google Agenda."));
+    assert!(missing.text().contains("connect Google Calendar"));
+    assert!(!missing.text().contains("Não foi possível"), "{}", missing.text());
     assert_eq!(ctx.get("/api/google/status").await.json()["pending"], true);
 
     let injected = ctx.get("/api/google/oauth/callback?error=%3Cscript%3Ealert(1)%3C%2Fscript%3E&state=forged").await;
@@ -167,13 +175,53 @@ async fn explains_on_the_page_a_login_without_an_email_or_without_the_calendar()
     ];
     for (error, status, code, hint) in cases {
         fake.on_exchange(move |_| Err(error.clone()));
-        let state = start(&ctx).await;
+        let state = start_at(&ctx, "/api/google/connect?language=pt").await;
         let page = ctx.get(&format!("/api/google/oauth/callback?code=x&state={state}")).await;
         assert_page(&page, status, code);
         assert_page(&page, status, hint);
         assert!(!page.text().contains("{hint}"));
         assert_match(&ctx.get("/api/google/status").await.json(), &json!({ "connected": false, "pending": false }));
     }
+}
+
+#[tokio::test]
+async fn answers_the_page_in_the_app_language_or_else_the_browser_language() {
+    let fake = FakeGoogle::new();
+    let ctx = app(&fake).await;
+
+    let state = start_at(&ctx, "/api/google/connect?language=pt").await;
+    let page = ctx.get(&format!("/api/google/oauth/callback?code=x&state={state}")).await;
+    assert_page(&page, 200, "Google Agenda conectado");
+    assert!(page.text().contains("Você já pode fechar esta aba e voltar ao Life Board."));
+    assert!(page.text().contains("<html lang=\"pt-BR\">"));
+    assert!(!page.text().contains("connected"), "{}", page.text());
+
+    // Without a language from the app, the browser's Accept-Language decides.
+    assert_error_code(&ctx.delete("/api/google/disconnect").await, 200, None);
+    let state = start(&ctx).await;
+    let request = Request::get(format!("/api/google/oauth/callback?error=access_denied&state={state}"))
+        .header("accept-language", "fr-FR,pt-BR;q=0.9,en;q=0.8")
+        .body(Body::empty())
+        .unwrap();
+    let denied = ctx.send(request).await;
+    assert_page(&denied, 400, "Não foi possível conectar o Google Agenda");
+    assert_page(&denied, 400, "precisa da permissão");
+
+    let state = start_at(&ctx, "/api/google/connect?language=en").await;
+    let request = Request::get(format!("/api/google/oauth/callback?error=access_denied&state={state}"))
+        .header("accept-language", "pt-BR")
+        .body(Body::empty())
+        .unwrap();
+    let denied = ctx.send(request).await;
+    assert_page(&denied, 400, "connect Google Calendar");
+    assert_page(&denied, 400, "needs the permission");
+}
+
+#[tokio::test]
+async fn refuses_an_unknown_page_language() {
+    let ctx = app(&FakeGoogle::new()).await;
+    assert_error_code(&ctx.post_empty("/api/google/connect?language=fr").await, 400, Some("validation_error"));
+    assert_eq!(ctx.get("/api/google/status").await.json()["pending"], false);
 }
 
 struct RejectAll;
@@ -219,7 +267,11 @@ async fn syncs_through_the_route_and_needs_a_connected_account() {
     assert_error_code(&ctx.post_empty("/api/google/sync").await, 409, Some("not_connected"));
 
     let state = start(&ctx).await;
-    assert_page(&ctx.get(&format!("/api/google/oauth/callback?code=c&state={state}")).await, 200, "Conectado.");
+    assert_page(
+        &ctx.get(&format!("/api/google/oauth/callback?code=c&state={state}")).await,
+        200,
+        "Google Calendar connected",
+    );
     // The callback starts the first import in the background.
     for _ in 0..250 {
         if ctx.get("/api/calendar/events?limit=10").await.json()["items"]

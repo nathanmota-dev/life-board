@@ -10,6 +10,7 @@ use life_board_api::dto::common::parse_js_date;
 use life_board_api::dto::file_boards::UploadItemFields;
 use life_board_api::dto::github::{ListIssuesQuery, ListPrsQuery};
 use life_board_api::dto::goals::MilestoneParams;
+use life_board_api::dto::google::{PageLanguage, StartConnectQuery};
 use life_board_api::dto::habits::{CreateHabitBody, LogHabitBody};
 use life_board_api::dto::links::ResolveLinksBody;
 use life_board_api::dto::settings::UpdateFilesSettingsBody;
@@ -137,4 +138,19 @@ fn coerces_multipart_fields_and_fills_link_defaults() {
 fn reads_the_goal_of_milestone_routes_from_the_id_segment() {
     let params = MilestoneParams::parse(&json!({ "id": "g1", "milestoneId": "m1" })).unwrap();
     assert_eq!((params.goal_id.as_str(), params.milestone_id.as_str()), ("g1", "m1"));
+}
+
+#[test]
+fn reads_the_google_page_language_from_the_app_or_the_browser() {
+    assert_eq!(StartConnectQuery::parse(&json!({})).unwrap().language, None);
+    assert_eq!(StartConnectQuery::parse(&json!({ "language": "pt" })).unwrap().language, Some(PageLanguage::Pt));
+    assert_eq!(paths(StartConnectQuery::parse(&json!({ "language": "pt-BR" }))), ["/language"]);
+
+    let browser = |header| PageLanguage::from_accept_language(header);
+    assert_eq!(browser(Some("pt-BR,pt;q=0.9,en;q=0.8")), PageLanguage::Pt);
+    assert_eq!(browser(Some("fr-FR, PT ;q=0.5")), PageLanguage::Pt);
+    assert_eq!(browser(Some("en-US,pt-BR;q=0.9")), PageLanguage::En);
+    assert_eq!(browser(Some("fr,de")), PageLanguage::En);
+    assert_eq!(browser(Some("")), PageLanguage::En);
+    assert_eq!(browser(None), PageLanguage::En);
 }
