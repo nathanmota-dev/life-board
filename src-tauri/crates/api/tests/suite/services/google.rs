@@ -6,7 +6,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::TimeDelta;
 use life_board_api::error::ApiResult;
 use life_board_api::services::google::{GoogleService, GoogleTokenError};
-use life_board_api::services::google_auth_client::{CALENDAR_SCOPE, GoogleAuthError, GoogleCredentials};
+use life_board_api::services::google_auth_client::{GoogleAuthError, GoogleCredentials};
 use sha2::{Digest, Sha256};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -118,7 +118,7 @@ async fn builds_the_authorization_url_with_pkce_offline_access_and_the_loopback_
     assert_eq!(param("response_type").as_deref(), Some("code"));
     assert_eq!(param("client_id").as_deref(), Some(CLIENT_ID));
     assert_eq!(param("redirect_uri").as_deref(), Some(REDIRECT_URI));
-    assert_eq!(param("scope").as_deref(), Some(CALENDAR_SCOPE));
+    assert_eq!(param("scope").as_deref(), Some("openid email https://www.googleapis.com/auth/calendar.events"));
     assert_eq!(param("code_challenge_method").as_deref(), Some("S256"));
     assert_eq!(param("access_type").as_deref(), Some("offline"));
     assert_eq!(param("prompt").as_deref(), Some("consent"));
@@ -139,7 +139,7 @@ async fn stores_a_sealed_refresh_token_and_the_email_after_a_valid_callback() {
 
     assert!(status.connected && !status.pending && !status.reauth_required);
     assert_eq!(status.email.as_deref(), Some(EMAIL));
-    assert!(ctx.fake.calls().contains(&"primary_calendar_id(access-0)".to_owned()));
+    assert_eq!(ctx.fake.calls().len(), 1, "{:?}", ctx.fake.calls());
     let file = ctx.database_file();
     assert!(!contains(&file, REFRESH_TOKEN));
     assert!(!contains(&file, CLIENT_SECRET));
@@ -276,10 +276,10 @@ async fn ends_the_flow_on_cancel_or_a_matching_denial() {
 }
 
 #[tokio::test]
-async fn maps_failed_exchanges_and_lookups() {
+async fn maps_failed_exchanges() {
     let ctx = setup().await;
     type Case = (fn(&FakeGoogle), u16, &'static str);
-    let cases: [Case; 4] = [
+    let cases: [Case; 6] = [
         (|fake| fake.on_exchange(|_| Err(GoogleAuthError::InvalidGrant)), 400, "invalid_grant"),
         (
             |fake| fake.on_exchange(|_| Err(GoogleAuthError::InvalidClient("invalid_client".into()))),
@@ -287,13 +287,12 @@ async fn maps_failed_exchanges_and_lookups() {
             "invalid_credentials",
         ),
         (|fake| fake.on_exchange(|_| Ok(tokens("access", None))), 502, "google_unavailable"),
+        (|fake| fake.on_exchange(|_| Err(GoogleAuthError::Network("offline".into()))), 502, "google_unavailable"),
+        (|fake| fake.on_exchange(|_| Err(GoogleAuthError::CalendarDenied)), 400, "access_denied"),
         (
-            |fake| {
-                fake.on_exchange(|_| Ok(tokens("access", Some(REFRESH_TOKEN))));
-                fake.on_primary(|_| Err(GoogleAuthError::Network("offline".into())));
-            },
+            |fake| fake.on_exchange(|_| Err(GoogleAuthError::NoEmail("the ID token is missing"))),
             502,
-            "google_unavailable",
+            "google_email_unavailable",
         ),
     ];
     for (arrange, status, code) in cases {
@@ -436,7 +435,7 @@ async fn disconnects_even_when_the_revoke_fails() {
 #[tokio::test]
 async fn reconnecting_replaces_the_account() {
     let ctx = setup().await.connected().await;
-    ctx.fake.on_primary(|_| Ok("other@gmail.com".to_owned()));
+    ctx.fake.log_in_as("other@gmail.com");
     let state = ctx.start().await;
     ctx.service.finish_connect("code-2", Some(&state)).await.unwrap();
 

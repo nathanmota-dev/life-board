@@ -2,16 +2,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::columns::Timestamp;
 
-/// `calendars.get("primary")`: its `id` is the account's email.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PrimaryCalendar {
-    #[serde(default)]
-    pub id: String,
-    #[serde(default)]
-    pub time_zone: Option<String>,
-}
-
 /// The span a listing covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventWindow {

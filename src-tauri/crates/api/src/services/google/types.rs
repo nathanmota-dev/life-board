@@ -98,7 +98,7 @@ pub fn unavailable(error: impl std::fmt::Display) -> ApiError {
     ApiError::http(StatusCode::BAD_GATEWAY, "google_unavailable", error.to_string())
 }
 
-/// A failed code exchange or account lookup during `finish_connect`.
+/// A failed code exchange during `finish_connect`.
 pub fn connect_error(error: GoogleAuthError) -> ApiError {
     match error {
         GoogleAuthError::InvalidGrant => {
@@ -106,6 +106,11 @@ pub fn connect_error(error: GoogleAuthError) -> ApiError {
         }
         GoogleAuthError::InvalidClient(_) => {
             ApiError::bad_request("invalid_credentials", "Google refused the client ID or secret.")
+        }
+        // The code Google itself sends when the whole consent is denied.
+        GoogleAuthError::CalendarDenied => ApiError::bad_request("access_denied", error.to_string()),
+        GoogleAuthError::NoEmail(_) => {
+            ApiError::http(StatusCode::BAD_GATEWAY, "google_email_unavailable", error.to_string())
         }
         other => unavailable(other),
     }

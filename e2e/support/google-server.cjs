@@ -10,6 +10,9 @@ const CODE = "synthetic-google-code"
 const REFRESH_TOKEN = "synthetic-google-refresh-token-for-e2e-only"
 const ACCESS_TOKEN = "synthetic-google-access-token"
 const EMAIL = "synthetic.user@gmail.com"
+// What the access token may do. Like Google, `calendars.get` refuses `calendar.events`.
+const GRANTED_SCOPES = ["openid", "https://www.googleapis.com/auth/userinfo.email", "https://www.googleapis.com/auth/calendar.events"]
+const CALENDARS_GET_SCOPES = ["calendar", "calendar.readonly", "calendar.calendars", "calendar.calendars.readonly", "calendar.app.created"].map(name => `https://www.googleapis.com/auth/${name}`)
 // The scenario "changed" lists the calendar after an edit in Google: this event is gone
 // and the timed one has a new title (the scenario file is read on every listing).
 const REMOVED_EVENT_ID = "synthetic-all-day"
@@ -80,6 +83,14 @@ function offline() {
   return scenario ? JSON.parse(readFileSync(scenario, "utf8")).google === "offline" : false
 }
 
+// An unsigned stand-in for the JWT Google sends with the code exchange.
+function idToken() {
+  const part = value => Buffer.from(JSON.stringify(value)).toString("base64url")
+  const now = Math.floor(Date.now() / 1000)
+  const claims = { iss: "https://accounts.google.com", aud: CLIENT_ID, azp: CLIENT_ID, sub: "synthetic-google-user", email: EMAIL, email_verified: true, iat: now, exp: now + 3600 }
+  return `${part({ alg: "RS256", typ: "JWT" })}.${part(claims)}.synthetic-signature`
+}
+
 function safeJson(text) {
   try { return JSON.parse(text) } catch { return undefined }
 }
@@ -91,13 +102,15 @@ function answer(calendar, request, body) {
     if (form.get("client_id") !== CLIENT_ID || form.get("client_secret") !== CLIENT_SECRET) return [401, { error: "invalid_client" }]
     const exchange = form.get("grant_type") === "authorization_code" && form.get("code") === CODE && (form.get("code_verifier") ?? "").length >= 43
     const refresh = form.get("grant_type") === "refresh_token" && form.get("refresh_token") === REFRESH_TOKEN
-    if (exchange) return [200, { access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN, expires_in: 3599, token_type: "Bearer" }]
+    if (exchange) return [200, { access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN, expires_in: 3599, token_type: "Bearer", scope: GRANTED_SCOPES.join(" "), id_token: idToken() }]
     if (refresh) return [200, { access_token: ACCESS_TOKEN, expires_in: 3599, token_type: "Bearer" }]
     return [400, { error: "invalid_grant" }]
   }
   if (request.method === "POST" && url.pathname === "/revoke") return form.get("token") === REFRESH_TOKEN ? [200, {}] : [400, { error: "invalid_token" }]
   if (request.method === "GET" && url.pathname === "/calendar/v3/calendars/primary") {
-    return request.headers.authorization === `Bearer ${ACCESS_TOKEN}` ? [200, { id: EMAIL, summary: EMAIL, timeZone: "America/Sao_Paulo" }] : [401, { error: { code: 401 } }]
+    if (request.headers.authorization !== `Bearer ${ACCESS_TOKEN}`) return [401, { error: { code: 401 } }]
+    if (!GRANTED_SCOPES.some(scope => CALENDARS_GET_SCOPES.includes(scope))) return [403, { error: { code: 403, message: "Request had insufficient authentication scopes.", errors: [{ reason: "insufficientPermissions" }] } }]
+    return [200, { id: EMAIL, summary: EMAIL, timeZone: "America/Sao_Paulo" }]
   }
   if (EVENTS_PATH.test(url.pathname)) {
     return request.headers.authorization === `Bearer ${ACCESS_TOKEN}` ? calendarEvents(calendar, request, url, body) : [401, { error: { code: 401 } }]

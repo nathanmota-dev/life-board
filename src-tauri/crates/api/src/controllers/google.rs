@@ -96,7 +96,7 @@ async fn callback(State(state): State<AppState>, uri: Uri) -> Response {
         }
         Err((status, code)) => {
             tracing::warn!("Google connection failed: {code}");
-            page(status, ERROR_PAGE.replace("{code}", &code))
+            page(status, ERROR_PAGE.replace("{hint}", error_hint(&code)).replace("{code}", &code))
         }
     }
 }
@@ -109,6 +109,21 @@ fn safe_code(code: &str) -> String {
         .take(64)
         .collect();
     if code.is_empty() { "unknown_error".to_owned() } else { code }
+}
+
+/// What the error page adds for a code the user can't make sense of alone.
+fn error_hint(code: &str) -> &'static str {
+    match code {
+        "google_email_unavailable" => concat!(
+            "<p lang=\"pt\">O Google não confirmou o e-mail da conta escolhida.</p>",
+            "<p lang=\"en\">Google did not confirm the email of the chosen account.</p>"
+        ),
+        "access_denied" => concat!(
+            "<p lang=\"pt\">O Life Board precisa da permissão para ver e editar os eventos da agenda.</p>",
+            "<p lang=\"en\">Life Board needs the permission to view and edit calendar events.</p>"
+        ),
+        _ => "",
+    }
 }
 
 fn page(status: StatusCode, body: String) -> Response {
@@ -143,6 +158,6 @@ const ERROR_PAGE: &str = concat!(
     page_head!(),
     "<h1 lang=\"pt\">Não foi possível conectar o Google Agenda. Volte ao Life Board e tente novamente.</h1>",
     "<p lang=\"en\">Could not connect Google Calendar. Go back to Life Board and try again.</p>",
-    "<p><code>{code}</code></p>",
+    "{hint}<p><code>{code}</code></p>",
     "</body></html>"
 );
