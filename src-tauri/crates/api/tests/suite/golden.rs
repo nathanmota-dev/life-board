@@ -89,6 +89,13 @@ fn strip_calendar_fields_added_after_node(body: &mut Value) {
     }
 }
 
+/// Goals gained `priority` after the Node API: the goals of its profile have none, and the
+/// rest must match the frozen answers.
+fn without_priority(mut goal: Value) -> Value {
+    assert_eq!(goal.as_object_mut().unwrap().remove("priority"), Some("none".into()));
+    goal
+}
+
 /// Replays, in order, the recorded requests of `module` on a copy of the Node profile.
 async fn answers_like_node(module: &str) {
     let ctx = TestApp::on_copy_of(NODE_PROFILE, node_crypto()).await;
@@ -200,8 +207,12 @@ async fn goals_and_stats_at_fixed_instants_answer_like_node() {
     assert_eq!(cases.len(), 3);
     for case in cases {
         assert_eq!(to_json(&ctx.state.stats.this_week(case.at).await.unwrap()), case.stats, "stats at {}", case.at);
-        assert_eq!(to_json(&ctx.state.goals.list(case.at).await.unwrap()), case.goals, "goals at {}", case.at);
-        assert_eq!(to_json(&ctx.state.goals.get("g-books", case.at).await.unwrap()), case.goal, "goal at {}", case.at);
+        let goals: Vec<Value> =
+            ctx.state.goals.list(case.at).await.unwrap().iter().map(|goal| without_priority(to_json(goal))).collect();
+        assert_eq!(Value::Array(goals), case.goals, "goals at {}", case.at);
+        let mut goal = to_json(&ctx.state.goals.get("g-books", case.at).await.unwrap());
+        goal["goal"] = without_priority(goal["goal"].take());
+        assert_eq!(goal, case.goal, "goal at {}", case.at);
     }
 }
 

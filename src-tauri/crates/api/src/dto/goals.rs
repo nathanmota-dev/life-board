@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use super::common::{Ctx, DAY_KEY, Dto, Fields, HEX_COLOR, date, id_list, int, list, object, one_of, text};
 use crate::db::columns::Timestamp;
-use crate::db::schema::goals::{GoalDomain, GoalProgressMode, GoalStatus};
+use crate::db::schema::goals::{GoalDomain, GoalPriority, GoalProgressMode, GoalStatus};
 use crate::error::Issue;
 
 /// `createMilestoneBody` (also each item of `createGoalBody.milestones`): `title` required.
@@ -18,6 +18,7 @@ pub struct CreateGoalBody {
     pub title: String,
     pub why: Option<Option<String>>,
     pub domain: Option<GoalDomain>,
+    pub priority: Option<GoalPriority>,
     pub start_at: Option<Option<Timestamp>>,
     pub target_at: Option<Option<Timestamp>>,
     pub color: Option<String>,
@@ -34,6 +35,7 @@ pub struct UpdateGoalBody {
     pub title: Option<String>,
     pub why: Option<Option<String>>,
     pub domain: Option<GoalDomain>,
+    pub priority: Option<GoalPriority>,
     pub start_at: Option<Option<Timestamp>>,
     pub target_at: Option<Option<Timestamp>>,
     pub color: Option<String>,
@@ -79,6 +81,7 @@ fn milestone(ctx: &mut Ctx, value: &Value, path: &str) -> Option<CreateMilestone
 struct GoalFields {
     why: Option<Option<String>>,
     domain: Option<GoalDomain>,
+    priority: Option<GoalPriority>,
     start_at: Option<Option<Timestamp>>,
     target_at: Option<Option<Timestamp>>,
     color: Option<String>,
@@ -92,6 +95,7 @@ fn shared(fields: &Fields<'_>, ctx: &mut Ctx) -> GoalFields {
     GoalFields {
         why: fields.nullable(ctx, "why", text().max(2_000)),
         domain: fields.optional(ctx, "domain", one_of),
+        priority: fields.optional(ctx, "priority", one_of),
         start_at: fields.nullable(ctx, "startAt", date),
         target_at: fields.nullable(ctx, "targetAt", date),
         color: fields.optional(ctx, "color", HEX_COLOR),
@@ -113,6 +117,7 @@ impl Dto for CreateGoalBody {
             title: title.unwrap_or_default(),
             why: rest.why,
             domain: rest.domain,
+            priority: rest.priority,
             start_at: rest.start_at,
             target_at: rest.target_at,
             color: rest.color,
@@ -138,6 +143,7 @@ impl Dto for UpdateGoalBody {
             title,
             why: rest.why,
             domain: rest.domain,
+            priority: rest.priority,
             start_at: rest.start_at,
             target_at: rest.target_at,
             color: rest.color,

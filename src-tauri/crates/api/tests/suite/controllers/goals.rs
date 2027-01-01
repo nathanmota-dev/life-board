@@ -39,6 +39,21 @@ async fn manages_goals_and_their_milestones() {
 }
 
 #[tokio::test]
+async fn stores_the_priority_and_keeps_it_through_other_updates() {
+    let ctx = TestApp::new().await;
+    let plain = ctx.post("/api/goals", json!({ "title": "Learn to fight" })).await.json();
+    assert_eq!(plain["goal"]["priority"], "none");
+
+    let created = ctx.post("/api/goals", json!({ "title": "New job", "priority": "high" })).await.json();
+    assert_eq!(created["goal"]["priority"], "high");
+    let url = format!("/api/goals/{}", text(&created["goal"], "id"));
+
+    assert_eq!(ctx.patch(&url, json!({ "title": "Better job" })).await.json()["priority"], "high");
+    assert_eq!(ctx.patch(&url, json!({ "priority": "low" })).await.json()["priority"], "low");
+    assert_eq!(ctx.get(&url).await.json()["goal"]["priority"], "low");
+}
+
+#[tokio::test]
 async fn returns_the_progress_history_of_a_goal() {
     let ctx = TestApp::new().await;
     let created = ctx.post("/api/goals", json!({ "title": "Save money", "progressMode": "manual" })).await.json();
@@ -62,4 +77,5 @@ async fn validates_input() {
     assert_eq!(ctx.post("/api/goals", json!({ "title": "x", "color": "red" })).await.status(), 400);
     assert_eq!(ctx.patch("/api/goals/x", json!({ "progress": 101 })).await.status(), 400);
     assert_eq!(ctx.patch("/api/goals/x", json!({ "progressMode": "smart" })).await.status(), 400);
+    assert_eq!(ctx.post("/api/goals", json!({ "title": "x", "priority": "urgent" })).await.status(), 400);
 }

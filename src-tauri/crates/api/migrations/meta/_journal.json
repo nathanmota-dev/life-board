@@ -92,6 +92,13 @@
       "when": 1796774400000,
       "tag": "0012_google_builtin_client",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1798833600000,
+      "tag": "0013_goal_priority",
+      "breakpoints": true
     }
   ]
 }
