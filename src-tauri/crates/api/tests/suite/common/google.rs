@@ -8,12 +8,11 @@ use chrono::TimeDelta;
 use life_board_api::db::columns::Timestamp;
 use life_board_api::services::google::{GoogleService, Now};
 use life_board_api::services::google_auth_client::{
-    CodeGrant, GoogleAuthApi, GoogleAuthResult, GoogleCredentials, GoogleTokens,
+    CodeGrant, GoogleAuthApi, GoogleAuthResult, GoogleCredentials, GoogleLogin, GoogleTokens,
 };
 use life_board_api::services::google_calendar::GoogleCalendarService;
 use life_board_api::services::google_calendar_client::{
     CalendarResult, EventRef, EventWindow, GoogleCalendarApi, GoogleCalendarError, GoogleEvent, GoogleEventBody,
-    PrimaryCalendar,
 };
 use tokio::sync::oneshot;
 
@@ -27,7 +26,6 @@ pub const SERVER_URL: &str = "http://127.0.0.1:4567";
 pub const REDIRECT_URI: &str = "http://127.0.0.1:4567/api/google/oauth/callback";
 
 type Answer<T> = Box<dyn Fn(usize) -> GoogleAuthResult<T> + Send + Sync>;
-type PrimaryAnswer = Box<dyn Fn(&str) -> GoogleAuthResult<String> + Send + Sync>;
 
 struct ExchangeGate {
     entered: oneshot::Sender<()>,
@@ -40,9 +38,9 @@ pub struct FakeGoogle {
     calls: Mutex<Vec<String>>,
     exchange: Mutex<Answer<GoogleTokens>>,
     exchange_gate: Mutex<Option<ExchangeGate>>,
+    email: Mutex<String>,
     refresh: Mutex<Answer<GoogleTokens>>,
     revoke: Mutex<Answer<()>>,
-    primary: Mutex<PrimaryAnswer>,
 }
 
 pub fn tokens(access_token: &str, refresh_token: Option<&str>) -> GoogleTokens {
@@ -59,9 +57,9 @@ impl Default for FakeGoogle {
             calls: Mutex::new(Vec::new()),
             exchange: Mutex::new(Box::new(|_| Ok(tokens("access-0", Some(REFRESH_TOKEN))))),
             exchange_gate: Mutex::default(),
+            email: Mutex::new(EMAIL.into()),
             refresh: Mutex::new(Box::new(|count| Ok(tokens(&format!("access-{}", count + 1), None)))),
             revoke: Mutex::new(Box::new(|_| Ok(()))),
-            primary: Mutex::new(Box::new(|_| Ok(EMAIL.into()))),
         }
     }
 }
@@ -88,6 +86,11 @@ impl FakeGoogle {
         count
     }
 
+    /// The account the next logins belong to, [`EMAIL`] by default.
+    pub fn log_in_as(&self, email: &str) {
+        *self.email.lock().unwrap() = email.to_owned();
+    }
+
     pub fn on_exchange(&self, answer: impl Fn(usize) -> GoogleAuthResult<GoogleTokens> + Send + Sync + 'static) {
         *self.exchange.lock().unwrap() = Box::new(answer);
     }
@@ -107,10 +110,6 @@ impl FakeGoogle {
     pub fn on_revoke(&self, answer: impl Fn(usize) -> GoogleAuthResult<()> + Send + Sync + 'static) {
         *self.revoke.lock().unwrap() = Box::new(answer);
     }
-
-    pub fn on_primary(&self, answer: impl Fn(&str) -> GoogleAuthResult<String> + Send + Sync + 'static) {
-        *self.primary.lock().unwrap() = Box::new(answer);
-    }
 }
 
 fn client(credentials: &GoogleCredentials) -> String {
@@ -123,7 +122,7 @@ impl GoogleAuthApi for FakeGoogle {
         &self,
         credentials: &GoogleCredentials,
         grant: CodeGrant<'_>,
-    ) -> GoogleAuthResult<GoogleTokens> {
+    ) -> GoogleAuthResult<GoogleLogin> {
         let CodeGrant { code, code_verifier, redirect_uri } = grant;
         let count =
             self.record(format!("exchange_code({}, {code}, {code_verifier}, {redirect_uri})", client(credentials)));
@@ -133,6 +132,7 @@ impl GoogleAuthApi for FakeGoogle {
             let _ = gate.release.await;
         }
         (self.exchange.lock().unwrap())(count)
+            .map(|tokens| GoogleLogin { email: self.email.lock().unwrap().clone(), tokens })
     }
 
     async fn refresh(&self, credentials: &GoogleCredentials, refresh_token: &str) -> GoogleAuthResult<GoogleTokens> {
@@ -143,11 +143,6 @@ impl GoogleAuthApi for FakeGoogle {
     async fn revoke(&self, credentials: &GoogleCredentials, token: &str) -> GoogleAuthResult<()> {
         let count = self.record(format!("revoke({}, {token})", client(credentials)));
         (self.revoke.lock().unwrap())(count)
-    }
-
-    async fn primary_calendar_id(&self, access_token: &str) -> GoogleAuthResult<String> {
-        self.record(format!("primary_calendar_id({access_token})"));
-        (self.primary.lock().unwrap())(access_token)
     }
 }
 
@@ -330,16 +325,8 @@ impl FakeCalendar {
     }
 }
 
-fn unused() -> GoogleCalendarError {
-    GoogleCalendarError::Http { status: 0, message: "not used by the tests".into() }
-}
-
 #[async_trait]
 impl GoogleCalendarApi for FakeCalendar {
-    async fn get_primary_calendar(&self, _token: &str) -> CalendarResult<PrimaryCalendar> {
-        Err(unused())
-    }
-
     async fn list_events(&self, token: &str, calendar: &str, window: EventWindow) -> CalendarResult<Vec<GoogleEvent>> {
         let count = {
             let mut listed = self.listed.lock().unwrap();

@@ -1,33 +1,37 @@
 //! Google's OAuth 2.0 endpoints, through the `oauth2` crate over the workspace's
-//! `reqwest`, plus the one Calendar call the connection needs, made through
-//! [`GoogleCalendarClient`]. All HTTP lives here, so tests can plug in a fake
-//! [`GoogleAuthApi`] or point the client at `wiremock`.
+//! `reqwest`. All HTTP lives here, so tests can plug in a fake [`GoogleAuthApi`] or
+//! point the client at `wiremock`.
 //!
 //! Tokens and the client secret only travel in request bodies or the
 //! `Authorization` header; no error message carries them.
+
+mod id_token;
 
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use oauth2::basic::{BasicClient, BasicErrorResponse, BasicTokenResponse};
+use oauth2::basic::{
+    BasicClient, BasicErrorResponse, BasicRevocationErrorResponse, BasicTokenIntrospectionResponse, BasicTokenType,
+};
 use oauth2::url::form_urlencoded;
 use oauth2::{
     AuthType, AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointNotSet, EndpointSet,
-    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, RequestTokenError, Scope, TokenResponse, TokenUrl,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, RefreshToken, RequestTokenError, Scope, StandardRevocableToken,
+    StandardTokenResponse, TokenResponse, TokenUrl,
 };
 use serde::Deserialize;
 
-use crate::services::google_calendar_client::{
-    CALENDAR_PATH, GoogleCalendarApi, GoogleCalendarClient, GoogleCalendarError,
-};
+use id_token::{IdTokenField, verified_email};
 
 pub const GOOGLE_ACCOUNTS_URL: &str = "https://accounts.google.com";
 pub const GOOGLE_OAUTH_URL: &str = "https://oauth2.googleapis.com";
 pub const GOOGLE_APIS_URL: &str = "https://www.googleapis.com";
-/// The only scope Life Board asks for.
+/// Reads and writes events. It doesn't cover the calendar itself (`calendars.get`).
 pub const CALENDAR_SCOPE: &str = "https://www.googleapis.com/auth/calendar.events";
+/// Every scope Life Board asks for; `openid` and `email` bring the account's email in the ID token.
+pub const SCOPES: [&str; 3] = ["openid", "email", CALENDAR_SCOPE];
 /// The consent page, under [`GOOGLE_ACCOUNTS_URL`].
 pub const AUTHORIZE_PATH: &str = "/o/oauth2/v2/auth";
 
@@ -36,12 +40,11 @@ pub const AUTHORIZE_PATH: &str = "/o/oauth2/v2/auth";
 pub struct GoogleUrls {
     pub accounts: String,
     pub oauth: String,
-    pub apis: String,
 }
 
 impl Default for GoogleUrls {
     fn default() -> Self {
-        Self { accounts: GOOGLE_ACCOUNTS_URL.into(), oauth: GOOGLE_OAUTH_URL.into(), apis: GOOGLE_APIS_URL.into() }
+        Self { accounts: GOOGLE_ACCOUNTS_URL.into(), oauth: GOOGLE_OAUTH_URL.into() }
     }
 }
 
@@ -49,7 +52,7 @@ impl GoogleUrls {
     /// Every request to one server, such as a `wiremock` instance or the E2E fake.
     pub fn single(base_url: &str) -> Self {
         let base = base_url.trim_end_matches('/').to_owned();
-        Self { accounts: base.clone(), oauth: base.clone(), apis: base }
+        Self { accounts: base.clone(), oauth: base }
     }
 }
 
@@ -107,6 +110,13 @@ impl std::fmt::Debug for GoogleTokens {
     }
 }
 
+/// A finished login: the account's verified email and its tokens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoogleLogin {
+    pub email: String,
+    pub tokens: GoogleTokens,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GoogleAuthError {
     /// `invalid_grant`: the code or refresh token expired, was revoked or was already used.
@@ -118,6 +128,12 @@ pub enum GoogleAuthError {
     /// A `401` from a Google API: the access token is no longer valid.
     #[error("Google refused the access token.")]
     Unauthorized,
+    /// The user approved the login but left the calendar out of it.
+    #[error("The access to Google Calendar was not granted.")]
+    CalendarDenied,
+    /// The code exchange brought no ID token this app can take the email from.
+    #[error("Google did not confirm the account's email: {0}.")]
+    NoEmail(&'static str),
     #[error("Google could not be reached: {0}")]
     Network(String),
     #[error("{0}")]
@@ -145,22 +161,33 @@ pub trait GoogleAuthApi: Send + Sync + 'static {
         &self,
         credentials: &GoogleCredentials,
         grant: CodeGrant<'_>,
-    ) -> GoogleAuthResult<GoogleTokens>;
+    ) -> GoogleAuthResult<GoogleLogin>;
     async fn refresh(&self, credentials: &GoogleCredentials, refresh_token: &str) -> GoogleAuthResult<GoogleTokens>;
     async fn revoke(&self, credentials: &GoogleCredentials, token: &str) -> GoogleAuthResult<()>;
-    /// `GET /calendar/v3/calendars/primary`: its `id` is the account's email.
-    async fn primary_calendar_id(&self, access_token: &str) -> GoogleAuthResult<String>;
 }
 
-type OAuthClient = BasicClient<EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
+type OAuthTokens = StandardTokenResponse<IdTokenField, BasicTokenType>;
+/// [`BasicClient`], with the ID token in the answers.
+type OAuthClient<HasTokenUrl = EndpointNotSet> = oauth2::Client<
+    BasicErrorResponse,
+    OAuthTokens,
+    BasicTokenIntrospectionResponse,
+    StandardRevocableToken,
+    BasicRevocationErrorResponse,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    EndpointNotSet,
+    HasTokenUrl,
+>;
 
 fn invalid_url(error: impl std::fmt::Display) -> GoogleAuthError {
     GoogleAuthError::Google(format!("Invalid Google URL: {error}"))
 }
 
 /// The token endpoint client, sending the credentials in the request body.
-fn token_client(urls: &GoogleUrls, credentials: &GoogleCredentials) -> GoogleAuthResult<OAuthClient> {
-    Ok(BasicClient::new(ClientId::new(credentials.client_id.clone()))
+fn token_client(urls: &GoogleUrls, credentials: &GoogleCredentials) -> GoogleAuthResult<OAuthClient<EndpointSet>> {
+    Ok(OAuthClient::new(ClientId::new(credentials.client_id.clone()))
         .set_client_secret(ClientSecret::new(credentials.client_secret.clone()))
         .set_token_uri(TokenUrl::new(format!("{}/token", urls.oauth)).map_err(invalid_url)?)
         .set_auth_type(AuthType::RequestBody))
@@ -168,7 +195,7 @@ fn token_client(urls: &GoogleUrls, credentials: &GoogleCredentials) -> GoogleAut
 
 /// The consent page under `accounts_url`, with the S256 challenge of `code_verifier`,
 /// offline access, forced consent (so Google always returns a refresh token) and
-/// [`CALENDAR_SCOPE`].
+/// [`SCOPES`].
 pub fn authorization_url(
     accounts_url: &str,
     client_id: &str,
@@ -187,7 +214,7 @@ pub fn authorization_url(
         .set_auth_uri(auth_url)
         .set_redirect_uri(redirect)
         .authorize_url(|| CsrfToken::new(state.to_owned()))
-        .add_scope(Scope::new(CALENDAR_SCOPE.to_owned()))
+        .add_scopes(SCOPES.map(|scope| Scope::new(scope.to_owned())))
         .set_pkce_challenge(challenge)
         .add_extra_param("access_type", "offline")
         .add_extra_param("prompt", "consent")
@@ -263,7 +290,7 @@ struct OAuthErrorBody {
     error: String,
 }
 
-fn tokens(response: &BasicTokenResponse) -> GoogleTokens {
+fn tokens(response: &OAuthTokens) -> GoogleTokens {
     GoogleTokens {
         access_token: response.access_token().secret().clone(),
         refresh_token: response.refresh_token().map(|token| token.secret().clone()),
@@ -271,12 +298,17 @@ fn tokens(response: &BasicTokenResponse) -> GoogleTokens {
     }
 }
 
+/// Whether the user kept the calendar on the consent page, where it can be left out
+/// of the login. An answer without `scope` granted everything (RFC 6749, section 5.1).
+fn grants_calendar(response: &OAuthTokens) -> bool {
+    response.scopes().is_none_or(|scopes| scopes.iter().any(|scope| scope.as_str() == CALENDAR_SCOPE))
+}
+
 /// The real client (`reqwest` with rustls, redirects off as `oauth2` advises).
 #[derive(Debug, Clone)]
 pub struct GoogleAuthClient {
     http: OAuthHttp,
     urls: GoogleUrls,
-    calendar: GoogleCalendarClient,
 }
 
 impl GoogleAuthClient {
@@ -299,8 +331,7 @@ impl GoogleAuthClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        let calendar = GoogleCalendarClient::with_base_url(format!("{}{CALENDAR_PATH}", urls.apis));
-        Self { http: OAuthHttp(http), urls, calendar }
+        Self { http: OAuthHttp(http), urls }
     }
 
     pub fn urls(&self) -> &GoogleUrls {
@@ -320,7 +351,7 @@ impl GoogleAuthApi for GoogleAuthClient {
         &self,
         credentials: &GoogleCredentials,
         grant: CodeGrant<'_>,
-    ) -> GoogleAuthResult<GoogleTokens> {
+    ) -> GoogleAuthResult<GoogleLogin> {
         let CodeGrant { code, code_verifier, redirect_uri } = grant;
         let redirect = RedirectUrl::new(redirect_uri.to_owned()).map_err(invalid_url)?;
         let client = token_client(&self.urls, credentials)?.set_redirect_uri(redirect);
@@ -330,7 +361,11 @@ impl GoogleAuthApi for GoogleAuthClient {
             .request_async(&self.http)
             .await
             .map_err(token_error)?;
-        Ok(tokens(&response))
+        if !grants_calendar(&response) {
+            return Err(GoogleAuthError::CalendarDenied);
+        }
+        let email = verified_email(response.extra_fields().id_token.as_deref(), &credentials.client_id)?;
+        Ok(GoogleLogin { email, tokens: tokens(&response) })
     }
 
     async fn refresh(&self, credentials: &GoogleCredentials, refresh_token: &str) -> GoogleAuthResult<GoogleTokens> {
@@ -361,16 +396,6 @@ impl GoogleAuthApi for GoogleAuthClient {
             Ok(body) => oauth_error(&body.error),
             Err(_) => GoogleAuthError::Google(format!("Google answered {}.", status.as_u16())),
         })
-    }
-
-    async fn primary_calendar_id(&self, access_token: &str) -> GoogleAuthResult<String> {
-        self.calendar.get_primary_calendar(access_token).await.map(|calendar| calendar.id).map_err(
-            |error| match error {
-                GoogleCalendarError::Unauthorized => GoogleAuthError::Unauthorized,
-                GoogleCalendarError::Network(message) => GoogleAuthError::Network(message),
-                other => GoogleAuthError::Google(other.to_string()),
-            },
-        )
     }
 
     fn accounts_url(&self) -> &str {

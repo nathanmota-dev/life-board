@@ -151,6 +151,31 @@ async fn shows_exchange_failures_on_the_page() {
     assert_eq!(ctx.get("/api/google/status").await.json()["connected"], false);
 }
 
+#[tokio::test]
+async fn explains_on_the_page_a_login_without_an_email_or_without_the_calendar() {
+    use life_board_api::services::google_auth_client::GoogleAuthError;
+    let fake = FakeGoogle::new();
+    let ctx = app(&fake).await;
+    let cases = [
+        (
+            GoogleAuthError::NoEmail("the email is not verified"),
+            502,
+            "google_email_unavailable",
+            "não confirmou o e-mail",
+        ),
+        (GoogleAuthError::CalendarDenied, 400, "access_denied", "precisa da permissão"),
+    ];
+    for (error, status, code, hint) in cases {
+        fake.on_exchange(move |_| Err(error.clone()));
+        let state = start(&ctx).await;
+        let page = ctx.get(&format!("/api/google/oauth/callback?code=x&state={state}")).await;
+        assert_page(&page, status, code);
+        assert_page(&page, status, hint);
+        assert!(!page.text().contains("{hint}"));
+        assert_match(&ctx.get("/api/google/status").await.json(), &json!({ "connected": false, "pending": false }));
+    }
+}
+
 struct RejectAll;
 
 #[async_trait::async_trait]

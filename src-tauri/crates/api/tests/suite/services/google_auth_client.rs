@@ -1,15 +1,17 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use life_board_api::services::google_auth_client::{
-    CodeGrant, GoogleAuthApi, GoogleAuthClient, GoogleAuthError, GoogleCredentials, GoogleTokens, GoogleUrls,
-    authorization_url, new_flow_secrets,
+    CodeGrant, GoogleAuthApi, GoogleAuthClient, GoogleAuthError, GoogleAuthResult, GoogleCredentials, GoogleLogin,
+    GoogleTokens, GoogleUrls, authorization_url, new_flow_secrets,
 };
 use serde_json::{Value, json};
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
-use crate::common::google::{CLIENT_ID, CLIENT_SECRET, REDIRECT_URI, REFRESH_TOKEN, query_param};
+use crate::common::google::{CLIENT_ID, CLIENT_SECRET, EMAIL, REDIRECT_URI, REFRESH_TOKEN, query_param};
 
 fn credentials() -> GoogleCredentials {
     GoogleCredentials { client_id: CLIENT_ID.into(), client_secret: CLIENT_SECRET.into() }
@@ -43,11 +45,91 @@ fn fields(pairs: &[(&str, &str)]) -> HashMap<String, String> {
     pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect()
 }
 
+fn claims() -> Value {
+    json!({ "iss": "https://accounts.google.com", "aud": CLIENT_ID, "sub": "1", "email": EMAIL, "email_verified": true })
+}
+
+/// `claims` with `changes` on top; a `null` removes the claim.
+fn claims_with(changes: Value) -> Value {
+    let mut claims = claims();
+    for (name, value) in changes.as_object().unwrap() {
+        if value.is_null() {
+            claims.as_object_mut().unwrap().remove(name);
+        } else {
+            claims[name] = value.clone();
+        }
+    }
+    claims
+}
+
+fn id_token(claims: &Value) -> String {
+    format!(
+        "{}.{}.c2lnbmF0dXJl",
+        URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    )
+}
+
+/// Exchanges a code against a token endpoint that adds `extra` to its answer.
+async fn exchange_with(extra: Value) -> GoogleAuthResult<GoogleLogin> {
+    let mut answer = json!({ "access_token": "ya29.synthetic", "refresh_token": REFRESH_TOKEN, "expires_in": 3599, "token_type": "Bearer" });
+    answer.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    let (_server, client) = answering("/token", token_answer(answer)).await;
+    let grant = CodeGrant { code: "4/code", code_verifier: "verifier-123", redirect_uri: REDIRECT_URI };
+    client.exchange_code(&credentials(), grant).await
+}
+
+#[tokio::test]
+async fn reads_the_verified_email_from_the_id_token() {
+    let accepted = [json!({}), json!({ "iss": "accounts.google.com" }), json!({ "email_verified": "true" })];
+    for changes in accepted {
+        let login = exchange_with(json!({ "id_token": id_token(&claims_with(changes.clone())) })).await;
+        assert_eq!(login.unwrap().email, EMAIL, "{changes}");
+    }
+}
+
+#[tokio::test]
+async fn refuses_an_id_token_without_a_trusted_email() {
+    let token = |changes: Value| json!({ "id_token": id_token(&claims_with(changes)) });
+    let payload = URL_SAFE_NO_PAD.encode(claims().to_string());
+    let cases = [
+        (json!({}), "the ID token is missing"),
+        (json!({ "id_token": "not-a-jwt" }), "the ID token is malformed"),
+        (json!({ "id_token": "a.%%%.c" }), "the ID token is malformed"),
+        (json!({ "id_token": format!("a.{}.c", URL_SAFE_NO_PAD.encode("not json")) }), "the ID token is malformed"),
+        (json!({ "id_token": format!("a.{payload}.c.d") }), "the ID token is malformed"),
+        (token(json!({ "iss": "https://accounts.example.com" })), "the ID token has another issuer"),
+        (token(json!({ "iss": null })), "the ID token has another issuer"),
+        (token(json!({ "aud": "other.apps.googleusercontent.com" })), "the ID token belongs to another client"),
+        (token(json!({ "aud": null })), "the ID token belongs to another client"),
+        (token(json!({ "email": null })), "the ID token has no email"),
+        (token(json!({ "email": "" })), "the ID token has no email"),
+        (token(json!({ "email_verified": false })), "the email is not verified"),
+        (token(json!({ "email_verified": null })), "the email is not verified"),
+    ];
+    for (extra, reason) in cases {
+        let error = exchange_with(extra.clone()).await.unwrap_err();
+        assert_eq!(error, GoogleAuthError::NoEmail(reason), "{extra}");
+        let printed = format!("{error} {error:?}");
+        assert!(!printed.contains(EMAIL) && !printed.contains(&payload) && !printed.contains("ya29"), "{printed}");
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_login_that_left_the_calendar_out() {
+    let with_scope = |scope: &str| json!({ "scope": scope, "id_token": id_token(&claims()) });
+    let denied = exchange_with(with_scope("openid https://www.googleapis.com/auth/userinfo.email")).await;
+    assert_eq!(denied.unwrap_err(), GoogleAuthError::CalendarDenied);
+    let granted =
+        "https://www.googleapis.com/auth/calendar.events openid https://www.googleapis.com/auth/userinfo.email";
+    assert_eq!(exchange_with(with_scope(granted)).await.unwrap().email, EMAIL);
+}
+
 #[tokio::test]
 async fn exchanges_the_code_with_the_verifier_and_the_redirect_uri() {
-    let answer = json!({ "access_token": "ya29.synthetic", "refresh_token": REFRESH_TOKEN, "expires_in": 3599, "token_type": "Bearer", "scope": "https://www.googleapis.com/auth/calendar.events" });
+    let answer = json!({ "access_token": "ya29.synthetic", "refresh_token": REFRESH_TOKEN, "expires_in": 3599, "token_type": "Bearer", "scope": "https://www.googleapis.com/auth/calendar.events", "id_token": id_token(&claims()) });
     let (server, client) = answering("/token", token_answer(answer)).await;
-    let tokens = client
+    let login = client
         .exchange_code(
             &credentials(),
             CodeGrant { code: "4/code", code_verifier: "verifier-123", redirect_uri: REDIRECT_URI },
@@ -56,11 +138,14 @@ async fn exchanges_the_code_with_the_verifier_and_the_redirect_uri() {
         .unwrap();
 
     assert_eq!(
-        tokens,
-        GoogleTokens {
-            access_token: "ya29.synthetic".into(),
-            refresh_token: Some(REFRESH_TOKEN.into()),
-            expires_in: Some(Duration::from_secs(3599)),
+        login,
+        GoogleLogin {
+            email: EMAIL.into(),
+            tokens: GoogleTokens {
+                access_token: "ya29.synthetic".into(),
+                refresh_token: Some(REFRESH_TOKEN.into()),
+                expires_in: Some(Duration::from_secs(3599)),
+            },
         }
     );
     assert_eq!(
@@ -157,49 +242,7 @@ async fn reports_network_failures() {
     let unreachable = GoogleAuthClient::with_urls(GoogleUrls::single("http://127.0.0.1:9"));
     let refresh = unreachable.refresh(&credentials(), REFRESH_TOKEN).await.unwrap_err();
     assert!(matches!(refresh, GoogleAuthError::Network(_)), "{refresh:?}");
-    let calendar = unreachable.primary_calendar_id("ya29.synthetic").await.unwrap_err();
-    assert!(matches!(calendar, GoogleAuthError::Network(_)), "{calendar:?}");
-    assert!(!format!("{refresh}{calendar}").contains(REFRESH_TOKEN));
-}
-
-#[tokio::test]
-async fn reads_the_primary_calendar_id_with_the_access_token() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/calendar/v3/calendars/primary"))
-        .and(header("authorization", "Bearer ya29.synthetic"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "someone@gmail.com", "summary": "Me" })))
-        .mount(&server)
-        .await;
-    let client = GoogleAuthClient::with_urls(GoogleUrls::single(&server.uri()));
-
-    assert_eq!(client.primary_calendar_id("ya29.synthetic").await.unwrap(), "someone@gmail.com");
-    assert_eq!(
-        client.primary_calendar_id("ya29.expired").await.unwrap_err(),
-        GoogleAuthError::Google("Google Calendar answered 404.".into())
-    );
-}
-
-#[tokio::test]
-async fn maps_calendar_errors() {
-    let answer = |response: ResponseTemplate| async move {
-        let server = MockServer::start().await;
-        Mock::given(method("GET")).respond_with(response).mount(&server).await;
-        let client = GoogleAuthClient::with_urls(GoogleUrls::single(&server.uri()));
-        let result = client.primary_calendar_id("ya29.synthetic").await;
-        drop(server);
-        result
-    };
-
-    assert_eq!(answer(ResponseTemplate::new(401)).await.unwrap_err(), GoogleAuthError::Unauthorized);
-    assert_eq!(
-        answer(ResponseTemplate::new(200).set_body_json(json!({}))).await.unwrap_err().to_string(),
-        "Google Calendar returned no primary calendar."
-    );
-    assert_eq!(
-        answer(ResponseTemplate::new(200).set_body_string("not json")).await.unwrap_err().to_string(),
-        "Google Calendar sent an invalid response."
-    );
+    assert!(!refresh.to_string().contains(REFRESH_TOKEN));
 }
 
 #[tokio::test]

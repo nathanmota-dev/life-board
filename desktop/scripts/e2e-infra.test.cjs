@@ -55,7 +55,7 @@ test("the Google fake answers the calendar calls the API client makes", async ()
     const list = `${events}?singleEvents=true&showDeleted=true&timeMin=2026-10-01T00%3A00%3A00.000Z&timeMax=2026-11-01T00%3A00%3A00.000Z&maxResults=250`
 
     const primary = await call("GET", "/calendars/primary")
-    assert.deepEqual([primary.status, primary.body.id, primary.body.timeZone], [200, EMAIL, "America/Sao_Paulo"])
+    assert.deepEqual([primary.status, primary.body.error.errors[0].reason], [403, "insufficientPermissions"], "calendar.events can't read the calendar itself")
     assert.equal((await call("GET", "/calendars/primary", { token: "wrong" })).status, 401)
     const first = await call("GET", list)
     assert.deepEqual([first.body.items.length, first.body.nextPageToken], [1, "page-2"])

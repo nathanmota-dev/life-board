@@ -20,6 +20,7 @@ test("google calendar: connect through the browser with the built-in client, res
   const authUrl = new URL(await workspace.app.evaluate(() => globalThis.e2e.external.at(-1) ?? ""))
   expect(`${authUrl.origin}${authUrl.pathname}`).toBe("https://accounts.google.com/o/oauth2/v2/auth")
   expect(authUrl.searchParams.get("client_id")).toBe(clientId)
+  expect(authUrl.searchParams.get("scope")).toBe("openid email https://www.googleapis.com/auth/calendar.events")
   expect(authUrl.searchParams.get("code_challenge_method")).toBe("S256")
   expect(authUrl.searchParams.get("access_type")).toBe("offline")
   const apiUrl = await page.evaluate(() => window.desktop!.getApiBaseUrl())
@@ -44,6 +45,8 @@ test("google calendar: connect through the browser with the built-in client, res
   await expect(page.getByRole("button", { name: "Conectar Google Agenda", exact: true })).toBeVisible()
   const calls = readFileSync(join(workspace.home, "calls.jsonl"), "utf8")
   expect(calls).toContain('"url":"https://google.test/revoke"')
+  // calendar.events allows listing the events of the calendar, not reading the calendar itself.
+  expect(calls).not.toContain('/calendars/primary"')
 })
 
 test("google calendar: a denied consent and a cancelled login go back to Connect", async ({ workspace, page }) => {

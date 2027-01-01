@@ -54,7 +54,6 @@ pub type CalendarResult<T> = Result<T, GoogleCalendarError>;
 /// The calls the sync makes, so tests can plug in a fake.
 #[async_trait]
 pub trait GoogleCalendarApi: Send + Sync + 'static {
-    async fn get_primary_calendar(&self, token: &str) -> CalendarResult<PrimaryCalendar>;
     /// Every event (and occurrence of a recurring one, deleted ones included)
     /// in `window`, across all pages.
     async fn list_events(&self, token: &str, calendar: &str, window: EventWindow) -> CalendarResult<Vec<GoogleEvent>>;
@@ -227,17 +226,6 @@ impl Default for GoogleCalendarClient {
 
 #[async_trait]
 impl GoogleCalendarApi for GoogleCalendarClient {
-    async fn get_primary_calendar(&self, token: &str) -> CalendarResult<PrimaryCalendar> {
-        let calendar: PrimaryCalendar = self.json(token, Call::new(Method::GET, "/calendars/primary".into())).await?;
-        if calendar.id.is_empty() {
-            return Err(GoogleCalendarError::Http {
-                status: 200,
-                message: "Google Calendar returned no primary calendar.".into(),
-            });
-        }
-        Ok(calendar)
-    }
-
     async fn list_events(&self, token: &str, calendar: &str, window: EventWindow) -> CalendarResult<Vec<GoogleEvent>> {
         let mut events = Vec::new();
         let mut page_token: Option<String> = None;

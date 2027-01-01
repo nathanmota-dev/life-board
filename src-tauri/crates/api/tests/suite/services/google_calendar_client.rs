@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use chrono::{TimeZone, Utc};
 use life_board_api::services::google_calendar_client::{
     EventRef, EventWindow, GoogleCalendarApi, GoogleCalendarClient, GoogleCalendarError, GoogleEvent, GoogleEventBody,
-    GoogleEventTimeBody, MAX_PAGES, PrimaryCalendar,
+    GoogleEventTimeBody, MAX_PAGES,
 };
 use serde_json::{Value, json};
 use wiremock::matchers::{any, body_json, header, method, path, query_param, query_param_is_missing};
@@ -65,28 +65,6 @@ fn event(id: &str) -> EventRef<'_> {
 
 fn listed(id: &str) -> Value {
     json!({ "id": id, "status": "confirmed", "etag": "\"3\"", "summary": id })
-}
-
-#[tokio::test]
-async fn reads_the_primary_calendar_with_its_time_zone() {
-    let server = MockServer::start().await;
-    Mock::given(method("GET"))
-        .and(path("/calendars/primary"))
-        .and(header("authorization", format!("Bearer {TOKEN}").as_str()))
-        .respond_with(ok(json!({ "id": CALENDAR, "timeZone": "America/Sao_Paulo", "summary": "Me" })))
-        .mount(&server)
-        .await;
-    let client = client_for(&server).await;
-
-    assert_eq!(
-        client.get_primary_calendar(TOKEN).await.unwrap(),
-        PrimaryCalendar { id: CALENDAR.into(), time_zone: Some("America/Sao_Paulo".into()) }
-    );
-    let (_server, empty) = answering(ok(json!({ "id": "" }))).await;
-    assert_eq!(
-        empty.get_primary_calendar(TOKEN).await.unwrap_err().to_string(),
-        "Google Calendar returned no primary calendar."
-    );
 }
 
 #[tokio::test]
@@ -252,7 +230,7 @@ async fn reports_invalid_answers_and_network_failures() {
     );
 
     let unreachable = GoogleCalendarClient::with_base_url("http://127.0.0.1:9");
-    let error = unreachable.get_primary_calendar(TOKEN).await.unwrap_err();
+    let error = unreachable.get_event(TOKEN, event("e1")).await.unwrap_err();
     assert!(matches!(error, GoogleCalendarError::Network(_)), "{error:?}");
     assert!(!error.to_string().contains(TOKEN));
 

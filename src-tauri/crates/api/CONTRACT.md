@@ -125,9 +125,9 @@ one by one (see `tests/suite/dto.rs`):
   `focus_limit`, `invalid_order`, `future_day`, `project_not_done`,
   `missing_file`, `relative_dir`, `invalid_dir`, `not_connected`,
   `invalid_token`, `missing_credentials`, `invalid_credentials`, `invalid_grant`,
-  `no_pending_flow`, `invalid_state`, `flow_expired`, `google_not_connected`,
-  `reauth_required`, `500 move_failed`, `502 sync_failed`, `github_unavailable`,
-  `google_unavailable`.
+  `no_pending_flow`, `invalid_state`, `flow_expired`, `access_denied`,
+  `google_not_connected`, `reauth_required`, `500 move_failed`, `502 sync_failed`,
+  `github_unavailable`, `google_unavailable`, `google_email_unavailable`.
 - Body errors keep the codes of the Node API: `400 FST_ERR_CTP_EMPTY_JSON_BODY`,
   `400 FST_ERR_CTP_INVALID_JSON_BODY`, `415 FST_ERR_CTP_INVALID_MEDIA_TYPE`,
   `413 FST_ERR_CTP_BODY_TOO_LARGE` (JSON bodies up to 1 MiB). `text/plain` is

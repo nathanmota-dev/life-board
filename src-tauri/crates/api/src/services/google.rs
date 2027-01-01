@@ -20,7 +20,8 @@ use crate::db::schema::calendar::forget_google;
 use crate::error::{ApiError, ApiResult};
 use crate::services::crypto::{CryptoService, SealedSecret};
 use crate::services::google_auth_client::{
-    CodeGrant, GoogleAuthApi, GoogleAuthError, GoogleCredentials, GoogleTokens, authorization_url, new_flow_secrets,
+    CodeGrant, GoogleAuthApi, GoogleAuthError, GoogleCredentials, GoogleLogin, GoogleTokens, authorization_url,
+    new_flow_secrets,
 };
 
 /// The clock the expiries follow; tests replace it.
@@ -187,8 +188,8 @@ impl GoogleService {
         Ok(())
     }
 
-    /// Checks the state and expiry, exchanges the code, reads the account email
-    /// and seals the refresh token. Returns the email.
+    /// Checks the state and expiry, exchanges the code for the account's email and
+    /// tokens, and seals the refresh token. Returns the email.
     pub async fn finish_connect(&self, code: &str, state: Option<&str>) -> ApiResult<String> {
         let flow = {
             let mut pending = self.pending.lock().await;
@@ -228,7 +229,7 @@ impl GoogleService {
 
     async fn exchange_account(&self, code: &str, flow: &BrowserFlow) -> ApiResult<(String, SealedSecret, CachedToken)> {
         let credentials = self.require_credentials()?;
-        let tokens = self
+        let GoogleLogin { email, tokens } = self
             .client
             .exchange_code(
                 credentials,
@@ -240,7 +241,6 @@ impl GoogleService {
             .refresh_token
             .as_deref()
             .ok_or_else(|| unavailable("Google returned no refresh token. Connect again."))?;
-        let email = self.client.primary_calendar_id(&tokens.access_token).await.map_err(connect_error)?;
         let sealed = self.crypto.seal(refresh_token).map_err(ApiError::internal)?;
         Ok((email, sealed, self.cached(&tokens)))
     }

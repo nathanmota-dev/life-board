@@ -47,14 +47,15 @@ projetos.
 Feita uma vez, no projeto do Life Board:
 
 1. Em **APIs e serviços > Biblioteca**, ative a **Google Calendar API**. Sem ela, o
-   login termina com `google_unavailable`, porque a leitura da agenda principal falha.
+   login funciona, mas a sincronização falha com `google_unavailable`.
 2. Em **Google Auth Platform**:
    - **Branding**: nome, logo, página inicial, política de privacidade e termos em
      `lifeboard.nathanmota.dev`, com o domínio `nathanmota.dev` autorizado;
    - **Público-alvo**: tipo **Externo**, status **Em produção**. No status **Em
      teste**, o Google expira o refresh token depois de 7 dias;
    - **Acesso a dados**: adicione `https://www.googleapis.com/auth/calendar.events`
-     (escopo sensível);
+     (escopo sensível), `openid` e `.../auth/userinfo.email` (o escopo `email`). Os
+     dois últimos não são sensíveis: não mudam a verificação nem o limite de usuários;
    - **Clientes**: um cliente **App para computador**, cujo ID e chave secreta vão
      para as variáveis acima.
 3. Em **Central de verificação**, envie o app para a verificação do escopo sensível.
@@ -66,11 +67,12 @@ Feita uma vez, no projeto do Life Board:
 
 1. No Life Board, abra **Configurações > Google Agenda**.
 2. Clique em **Conectar Google Agenda**. O login abre no seu navegador padrão, onde
-   você normalmente já está conectado ao Google: escolha a conta e aprove o acesso.
+   você normalmente já está conectado ao Google: escolha a conta, aprove o acesso e
+   mantenha marcada a permissão da agenda.
 3. O navegador mostra "Conectado. Você pode voltar ao Life Board." e as
    Configurações passam a mostrar a conta, sem nenhum clique no app.
 
-Se você negar o acesso, o navegador mostra uma página de erro e o app volta a
+Se você negar o acesso ou desmarcar a permissão da agenda, o navegador mostra uma página de erro e o app volta a
 oferecer **Conectar Google Agenda**. O navegador tem até 10 minutos para responder.
 Após a aprovação, as Configurações continuam aguardando enquanto o app consulta o
 Google e salva a conta. Se as consultas ultrapassarem 30 segundos, o app volta a
@@ -88,8 +90,15 @@ navegador ou o Google.
 ## Como funciona
 
 - Fluxo **authorization code com PKCE** (`S256`), para cliente do tipo **App para
-  computador**. O app pede só o escopo `calendar.events`; o e-mail da conta vem do
-  `id` da agenda principal (`GET /calendar/v3/calendars/primary`).
+  computador**. O app pede os escopos `openid`, `email` e `calendar.events`.
+- O e-mail da conta vem do `id_token` que acompanha a troca do código. O app confere
+  `iss`, `aud` e `email_verified`, mas não a assinatura: o token chega direto de
+  `oauth2.googleapis.com` por TLS, caso em que o OpenID Connect a dispensa. Sem um
+  e-mail verificado, a conexão falha com `google_email_unavailable`. O app não lê a
+  agenda em si (`GET /calendars/primary`), porque `calendar.events` não dá esse acesso.
+- Com mais de um escopo, o Google deixa o usuário aprovar o login e recusar a agenda.
+  O app confere o `scope` da resposta e, sem `calendar.events`, trata como
+  consentimento negado (`access_denied`).
 - O login abre no navegador padrão (`shell.openExternal`), nunca numa janela do
   Electron: o Google bloqueia OAuth em webviews embutidas, e a RFC 8252 recomenda o
   navegador do sistema para apps nativos.
