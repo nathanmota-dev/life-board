@@ -39,30 +39,115 @@ afterEach(() => {
 })
 
 describe("GoalsPage", () => {
-  it("shows risk badges, the at-risk count and filters by area", async () => {
-    routes([marathon, promotion, journal])
+  it("lists goals under every area, with the priority and overdue state", async () => {
+    routes([marathon, { ...promotion, priority: "high" }, { ...journal, status: "paused" }])
     renderWithProviders(<GoalsPage />)
 
-    expect(await screen.findByText("Run a marathon")).toBeInTheDocument()
-    expect(screen.getAllByText("At risk").length).toBeGreaterThan(1)
-    expect(screen.getByText("Overdue")).toBeInTheDocument()
-    expect(screen.getByText("Behind schedule or overdue").previousSibling).toHaveTextContent("2")
-
-    fireEvent.click(screen.getByRole("button", { name: "Career" }))
-    expect(screen.queryByText("Run a marathon")).not.toBeInTheDocument()
-    expect(screen.getByText("Get promoted")).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole("button", { name: "All areas" }))
-    fireEvent.click(screen.getByRole("button", { name: "Group by area" }))
+    const career = await screen.findByRole("region", { name: "Career" })
+    expect(await within(career).findByRole("button", { name: "Get promoted" })).toBeInTheDocument()
+    expect(within(career).getByText("Overdue")).toBeInTheDocument()
+    expect(within(career).getByRole("button", { name: "Get promoted priority: High" })).toBeInTheDocument()
     expect(screen.getByRole("region", { name: "Health" })).toHaveTextContent("Run a marathon")
-    expect(screen.getByRole("region", { name: "Personal" })).toHaveTextContent("Keep a journal")
+    expect(screen.getByRole("region", { name: "Personal" })).toHaveTextContent("Paused")
+    expect(within(screen.getByRole("region", { name: "Learning" })).getByLabelText("Add a goal to Learning…")).toBeInTheDocument()
+  })
+
+  it("completes, reopens and hides completed goals", async () => {
+    const { calls } = routes([marathon, { ...journal, status: "completed", completedAt: new Date(now).toISOString() }], {
+      "PATCH /goals/g1": ({ body }) => ({ ...marathon, ...(body as object) }),
+      "PATCH /goals/g3": ({ body }) => ({ ...journal, ...(body as object) }),
+    })
+    renderWithProviders(<GoalsPage />)
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Complete Run a marathon" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "Reopen Keep a journal" }))
+    await waitFor(() => expect(calls.filter((call) => call.method === "PATCH").map((call) => [call.path, call.body])).toEqual([["/goals/g1", { status: "completed" }], ["/goals/g3", { status: "active" }]]))
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide completed" }))
+    expect(screen.queryByText("Keep a journal")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Show completed" }))
+    expect(screen.getByText("Keep a journal")).toBeInTheDocument()
+  })
+
+  it("adds a goal to an area and keeps the title when it fails", async () => {
+    let fail = true
+    const { calls } = routes([], { "POST /goals": ({ body }) => (fail ? [500, { error: "internal", message: "Broken." }] : { goal: { ...marathon, ...(body as object) }, milestonesCreated: 0 }) })
+    renderWithProviders(<GoalsPage />)
+
+    const input = await screen.findByLabelText("Add a goal to Career…")
+    const submit = () => fireEvent.submit(input.closest("form") as HTMLFormElement)
+    submit()
+    fireEvent.change(input, { target: { value: " New job " } })
+    submit()
+    expect(await screen.findByRole("alert")).toHaveTextContent("Broken.")
+    expect(input).toHaveValue(" New job ")
+
+    fail = false
+    submit()
+    await waitFor(() => expect(input).toHaveValue(""))
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.body)).toEqual([{ title: "New job", domain: "career" }, { title: "New job", domain: "career" }])
+  })
+
+  it("changes the priority and the status from the row", async () => {
+    const { calls } = routes([marathon], {
+      "PATCH /goals/g1": ({ body }) => ({ ...marathon, ...(body as object) }),
+      "DELETE /goals/g1": () => ({ ok: true }),
+    })
+    renderWithProviders(<GoalsPage />)
+    const open = (name: string) => fireEvent.keyDown(screen.getByRole("button", { name }), { key: "Enter" })
+    const patches = () => calls.filter((call) => call.method === "PATCH").map((call) => call.body)
+
+    await screen.findByRole("button", { name: "Run a marathon" })
+    open("Run a marathon priority: No priority")
+    fireEvent.click(await screen.findByRole("menuitemradio", { name: "High" }))
+    await waitFor(() => expect(patches()).toEqual([{ priority: "high" }]))
+
+    open("Run a marathon actions")
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Pause" }))
+    await waitFor(() => expect(patches().at(-1)).toEqual({ status: "paused" }))
+    open("Run a marathon actions")
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Abandon" }))
+    await waitFor(() => expect(patches().at(-1)).toEqual({ status: "abandoned" }))
+
+    open("Run a marathon actions")
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Edit" }))
+    expect(await screen.findByLabelText("Goal")).toHaveValue("Run a marathon")
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+
+    open("Run a marathon actions")
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }))
+    await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/goals/g1")).toBe(true))
+  })
+
+  it("resumes an abandoned goal", async () => {
+    const { calls } = routes([{ ...marathon, status: "abandoned" }], { "PATCH /goals/g1": ({ body }) => ({ ...marathon, ...(body as object) }) })
+    renderWithProviders(<GoalsPage />)
+
+    expect(await screen.findByText("Abandoned")).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole("button", { name: "Run a marathon actions" }), { key: "Enter" })
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Resume" }))
+    await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ status: "active" }))
+  })
+
+  it("checks off milestones inside the list", async () => {
+    const { calls } = routes([marathon], {
+      "GET /goals/g1": () => ({ goal: marathon, milestones: [milestone, { ...milestone, id: "m2", title: "10k race", completedAt: new Date(now).toISOString() }] }),
+      "PATCH /goals/g1/milestones/m1": ({ body }) => ({ ...milestone, ...(body as object) }),
+      "PATCH /goals/g1/milestones/m2": ({ body }) => ({ ...milestone, ...(body as object) }),
+    })
+    renderWithProviders(<GoalsPage />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "Run a marathon milestones" }))
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Half marathon" }))
+    fireEvent.click(screen.getByRole("checkbox", { name: "10k race" }))
+    await waitFor(() => expect(calls.filter((call) => call.method === "PATCH").map((call) => call.body)).toEqual([{ completedAt: expect.any(String) as string }, { completedAt: null }]))
   })
 
   it("shows the timeline with bars, markers and undated goals, and remembers the choice", async () => {
     routes([marathon, promotion, journal])
     const { unmount } = renderWithProviders(<GoalsPage />)
 
-    fireEvent.click(await screen.findByRole("tab", { name: "Timeline" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Timeline" }))
     const timeline = screen.getByRole("region", { name: "Timeline" })
     expect(within(timeline).getByRole("group", { name: "Health" })).toHaveTextContent("Run a marathon")
     expect(within(timeline).getByRole("group", { name: "Career" })).toHaveTextContent("Get promoted")
@@ -114,7 +199,7 @@ describe("GoalsPage", () => {
     })
     renderWithProviders(<GoalsPage />)
 
-    fireEvent.click(await screen.findByRole("button", { name: /Keep a journal/ }))
+    fireEvent.click(await screen.findByRole("button", { name: "Keep a journal" }))
     const input = await screen.findByLabelText(/Progress typed by hand/)
     fireEvent.change(input, { target: { value: "120" } })
     fireEvent.blur(input)

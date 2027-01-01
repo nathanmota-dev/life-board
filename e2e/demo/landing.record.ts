@@ -72,7 +72,7 @@ async function tour(workspace: Workspace, director: Director) {
   await director.wait(2400)
 
   await director.go(workspace, "Metas", "Metas divididas em etapas")
-  await director.click(page.getByRole("button", { name: /Correr uma meia maratona/ }))
+  await director.click(page.getByRole("button", { name: "Correr uma meia maratona", exact: true }))
   await director.click(page.getByRole("dialog").getByRole("checkbox", { name: "Concluir Correr 5 km sem parar" }))
   await director.wait(900)
   await page.keyboard.press("Escape")

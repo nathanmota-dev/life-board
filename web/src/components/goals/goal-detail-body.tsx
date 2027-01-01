@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { useRemoveGoal, useUpdateGoal } from "@/hooks/queries/use-goals"
 import { formatDate } from "@/lib/dates"
-import { getGoalStatusOptions } from "@/lib/goals"
+import { getGoalPriorityOptions, getGoalStatusOptions } from "@/lib/goals"
 import type { GoalDetailBodyProps } from "@/types/goal"
 
 export function GoalDetailBody({ detail, onClose, onEdit }: GoalDetailBodyProps) {
@@ -38,10 +38,19 @@ export function GoalDetailBody({ detail, onClose, onEdit }: GoalDetailBodyProps)
             />
           </div>
           <div className="flex flex-col gap-1.5">
+            <span className="text-xs text-muted-foreground">{t("goals.priority")}</span>
+            <SelectField
+              id="goal-detail-priority"
+              value={goal.priority}
+              options={getGoalPriorityOptions()}
+              onChange={(priority) => update.mutate({ id: goal.id, input: { priority } })}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
             <span className="text-xs text-muted-foreground">{t("goals.target")}</span>
             <span className="flex h-9 items-center rounded-md border px-3">{goal.targetAt ? formatDate(goal.targetAt, { dateStyle: "medium" }) : "—"}</span>
           </div>
-          <div className="col-span-2 flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5">
             <span className="text-xs text-muted-foreground">{t("goals.start")}</span>
             <span className="flex h-9 items-center rounded-md border px-3">{formatDate(goal.startAt ?? goal.createdAt, { dateStyle: "medium" })}</span>
           </div>

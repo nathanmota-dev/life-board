@@ -5,6 +5,7 @@ export const goalFixture = (extra: Partial<Goal> = {}): Goal => ({
   title: "Run a marathon",
   why: "Feel strong",
   domain: "health",
+  priority: "none",
   status: "active",
   startAt: "2026-10-01T03:00:00.000Z",
   targetAt: "2026-12-31T03:00:00.000Z",
