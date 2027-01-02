@@ -3,6 +3,7 @@ import { queryKeys } from "@/hooks/queries/query-keys"
 import { useInvalidatingMutation } from "@/hooks/queries/use-invalidating-mutation"
 import { openExternal } from "@/lib/external"
 import { googleStatusInterval } from "@/lib/google"
+import { currentLanguage } from "@/lib/i18n"
 import { googleService } from "@/services/google-service"
 
 export function useGoogleStatus() {
@@ -16,7 +17,7 @@ export function useGoogleStatus() {
 /** Starts the login and opens Google's consent page in the default browser. */
 export function useConnectGoogle() {
   return useInvalidatingMutation(async () => {
-    const { authUrl } = await googleService.connect()
+    const { authUrl } = await googleService.connect(currentLanguage())
     openExternal(authUrl)
   }, [queryKeys.google])
 }

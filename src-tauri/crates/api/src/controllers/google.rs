@@ -1,12 +1,15 @@
 use axum::Json;
 use axum::extract::{Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY};
-use axum::http::{StatusCode, Uri};
+use axum::http::header::{ACCEPT_LANGUAGE, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 
 use super::RouteTable;
+use super::google_page;
+use crate::dto::google::{PageLanguage, StartConnectQuery};
 use crate::dto::{OK_RESPONSE, OkResponse};
 use crate::error::{ApiError, ApiResult};
+use crate::extract::ValidatedQuery;
 use crate::services::google::{GoogleConnectStart, GoogleStatus, OAuthCallback};
 use crate::services::google_calendar::SyncResult;
 use crate::state::AppState;
@@ -33,12 +36,18 @@ async fn status(State(state): State<AppState>) -> ApiResult<Json<GoogleStatus>> 
     Ok(Json(state.google.status().await?))
 }
 
-async fn start_connect(State(state): State<AppState>) -> ApiResult<Json<GoogleConnectStart>> {
+/// `POST /google/connect?language=pt|en`: the language picks the browser page's text.
+async fn start_connect(
+    State(state): State<AppState>,
+    ValidatedQuery(query): ValidatedQuery<StartConnectQuery>,
+) -> ApiResult<Json<GoogleConnectStart>> {
     let server_url = state
         .server_url
         .as_deref()
         .ok_or_else(|| ApiError::internal("the server address is unknown, so Google can't redirect back"))?;
-    Ok(Json(state.google.start_connect(server_url).await?))
+    let started = state.google.start_connect(server_url).await?;
+    state.google.set_page_language(query.language);
+    Ok(Json(started))
 }
 
 async fn cancel_connect(State(state): State<AppState>) -> Json<OkResponse> {
@@ -67,8 +76,12 @@ fn parse_callback(uri: &Uri) -> OAuthCallback {
 }
 
 /// `GET /google/oauth/callback`: finishes the pending flow and answers a short page
-/// for the browser tab. Only a callback matching the pending `state` changes anything.
-async fn callback(State(state): State<AppState>, uri: Uri) -> Response {
+/// for the browser tab, in the app's language (else the browser's). Only a callback
+/// matching the pending `state` changes anything.
+async fn callback(State(state): State<AppState>, headers: HeaderMap, uri: Uri) -> Response {
+    let language = state.google.page_language().unwrap_or_else(|| {
+        PageLanguage::from_accept_language(headers.get(ACCEPT_LANGUAGE).and_then(|value| value.to_str().ok()))
+    });
     let callback = parse_callback(&uri);
     let outcome = match (&callback.error, &callback.code) {
         (Some(error), _) => {
@@ -92,11 +105,11 @@ async fn callback(State(state): State<AppState>, uri: Uri) -> Response {
                     tracing::warn!("Google Calendar sync failed: {error}");
                 }
             });
-            page(StatusCode::OK, SUCCESS_PAGE.to_owned())
+            page(StatusCode::OK, google_page::success(language))
         }
         Err((status, code)) => {
             tracing::warn!("Google connection failed: {code}");
-            page(status, ERROR_PAGE.replace("{hint}", error_hint(&code)).replace("{code}", &code))
+            page(status, google_page::failure(language, &code))
         }
     }
 }
@@ -109,21 +122,6 @@ fn safe_code(code: &str) -> String {
         .take(64)
         .collect();
     if code.is_empty() { "unknown_error".to_owned() } else { code }
-}
-
-/// What the error page adds for a code the user can't make sense of alone.
-fn error_hint(code: &str) -> &'static str {
-    match code {
-        "google_email_unavailable" => concat!(
-            "<p lang=\"pt\">O Google não confirmou o e-mail da conta escolhida.</p>",
-            "<p lang=\"en\">Google did not confirm the email of the chosen account.</p>"
-        ),
-        "access_denied" => concat!(
-            "<p lang=\"pt\">O Life Board precisa da permissão para ver e editar os eventos da agenda.</p>",
-            "<p lang=\"en\">Life Board needs the permission to view and edit calendar events.</p>"
-        ),
-        _ => "",
-    }
 }
 
 fn page(status: StatusCode, body: String) -> Response {
@@ -139,25 +137,3 @@ fn page(status: StatusCode, body: String) -> Response {
     )
         .into_response()
 }
-
-/// The head shared by both pages (a macro, since `concat!` only takes literals).
-macro_rules! page_head {
-    () => {
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Life Board</title><style>body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;line-height:1.5;color:#18181b;background:#fff}@media (prefers-color-scheme:dark){body{color:#fafafa;background:#09090b}}h1{font-size:1.25rem}p{margin:.5rem 0}code{font-size:.875rem}</style></head><body>"
-    };
-}
-
-const SUCCESS_PAGE: &str = concat!(
-    page_head!(),
-    "<h1 lang=\"pt\">Conectado. Você pode voltar ao Life Board.</h1>",
-    "<p lang=\"en\">Connected. You can go back to Life Board.</p>",
-    "</body></html>"
-);
-
-const ERROR_PAGE: &str = concat!(
-    page_head!(),
-    "<h1 lang=\"pt\">Não foi possível conectar o Google Agenda. Volte ao Life Board e tente novamente.</h1>",
-    "<p lang=\"en\">Could not connect Google Calendar. Go back to Life Board and try again.</p>",
-    "{hint}<p><code>{code}</code></p>",
-    "</body></html>"
-);

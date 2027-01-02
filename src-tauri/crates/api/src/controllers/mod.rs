@@ -11,6 +11,7 @@ pub mod file_boards;
 pub mod github;
 pub mod goals;
 pub mod google;
+mod google_page;
 pub mod habits;
 pub mod health;
 pub mod links;

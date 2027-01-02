@@ -45,6 +45,17 @@ describe("GooglePanel", () => {
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument()
   })
 
+  it("sends the app language, so the browser page after the login matches it", async () => {
+    await i18n.changeLanguage("pt")
+    current = empty
+    const { calls } = mockGoogle()
+    renderWithProviders(<GooglePanel />)
+
+    fireEvent.click(await screen.findByRole("button", { name: "Conectar Google Agenda" }))
+    await waitFor(() => expect(openExternal).toHaveBeenCalledWith(AUTH_URL))
+    expect(calls.find((call) => call.method === "POST")?.query.get("language")).toBe("pt")
+  })
+
   it("says when the build has no Google client", async () => {
     current = { ...empty, available: false }
     mockGoogle()
@@ -62,6 +73,7 @@ describe("GooglePanel", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Connect Google Calendar" }))
     expect(await screen.findByText("Finish the login in your browser. This screen updates by itself.")).toBeInTheDocument()
     expect(openExternal).toHaveBeenCalledWith(AUTH_URL)
+    expect(calls.find((call) => call.method === "POST")?.query.get("language")).toBe("en")
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
 
     expect(await screen.findByRole("button", { name: "Connect Google Calendar" })).toBeInTheDocument()

@@ -16,6 +16,11 @@ export const LANGUAGE_OPTIONS: SegmentedOption<Language>[] = [
 
 export const i18n = createInstance()
 
+/** The app language, as the API and the desktop shell name it. */
+export function currentLanguage(): Language {
+  return i18n.resolvedLanguage === "pt" ? "pt" : "en"
+}
+
 export function getLocale() {
   return i18n.resolvedLanguage === "pt" ? "pt-BR" : "en"
 }

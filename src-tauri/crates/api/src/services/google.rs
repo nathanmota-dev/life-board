@@ -17,6 +17,7 @@ use crate::clock;
 use crate::db::Db;
 use crate::db::columns::Timestamp;
 use crate::db::schema::calendar::forget_google;
+use crate::dto::google::PageLanguage;
 use crate::error::{ApiError, ApiResult};
 use crate::services::crypto::{CryptoService, SealedSecret};
 use crate::services::google_auth_client::{
@@ -57,6 +58,8 @@ pub struct GoogleService {
     access: Arc<Mutex<Option<CachedToken>>>,
     /// Kept in memory: it only tells the user once, and resets with the app.
     conflict: Arc<std::sync::Mutex<Option<ConflictNotice>>>,
+    /// The app's language at the last connect, for the page the browser shows at the end.
+    page_language: Arc<std::sync::Mutex<Option<PageLanguage>>>,
 }
 
 impl GoogleService {
@@ -85,6 +88,7 @@ impl GoogleService {
             pending: Arc::new(Mutex::new(None)),
             access: Arc::new(Mutex::new(None)),
             conflict: Arc::default(),
+            page_language: Arc::default(),
         }
     }
 
@@ -153,6 +157,16 @@ impl GoogleService {
         *self.pending.lock().await =
             Some(PendingFlow::Waiting(BrowserFlow { state, code_verifier, redirect_uri, expires_at }));
         Ok(GoogleConnectStart { auth_url })
+    }
+
+    /// Remembers the app's language for the page of the next callback; `None` lets
+    /// the browser's `Accept-Language` decide.
+    pub fn set_page_language(&self, language: Option<PageLanguage>) {
+        *self.page_language.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = language;
+    }
+
+    pub fn page_language(&self) -> Option<PageLanguage> {
+        *self.page_language.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub async fn cancel_connect(&self) {

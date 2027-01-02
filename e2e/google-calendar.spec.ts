@@ -28,7 +28,7 @@ test("google calendar: connect through the browser with the built-in client, res
   expect(redirect).toBe(`${apiUrl}/api/google/oauth/callback`)
   const callback = await workspace.api.get(`${redirect}?code=synthetic-google-code&state=${authUrl.searchParams.get("state")}`)
   expect(callback.status()).toBe(200)
-  expect(await callback.text()).toContain("Conectado. Você pode voltar ao Life Board.")
+  expect(await callback.text()).toContain("Google Agenda conectado")
 
   await expect(page.getByText(email, { exact: true })).toBeVisible()
   await expect(page.getByText("Conectado", { exact: true })).toBeVisible()
@@ -57,7 +57,7 @@ test("google calendar: a denied consent and a cancelled login go back to Connect
   const authUrl = new URL(await workspace.app.evaluate(() => globalThis.e2e.external.at(-1) ?? ""))
   const denied = await workspace.api.get(`google/oauth/callback?error=access_denied&state=${authUrl.searchParams.get("state")}`)
   expect(denied.status()).toBe(400)
-  expect(await denied.text()).toContain("Não foi possível conectar o Google Agenda.")
+  expect(await denied.text()).toContain("Não foi possível conectar o Google Agenda")
   await expect(page.getByRole("button", { name: "Conectar Google Agenda", exact: true })).toBeVisible()
 
   await page.getByRole("button", { name: "Conectar Google Agenda", exact: true }).click()

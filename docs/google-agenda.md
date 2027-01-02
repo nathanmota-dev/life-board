@@ -69,8 +69,12 @@ Feita uma vez, no projeto do Life Board:
 2. Clique em **Conectar Google Agenda**. O login abre no seu navegador padrão, onde
    você normalmente já está conectado ao Google: escolha a conta, aprove o acesso e
    mantenha marcada a permissão da agenda.
-3. O navegador mostra "Conectado. Você pode voltar ao Life Board." e as
-   Configurações passam a mostrar a conta, sem nenhum clique no app.
+3. O navegador mostra "Google Agenda conectado" e as Configurações passam a mostrar
+   a conta, sem nenhum clique no app.
+
+A página que o navegador mostra no fim, de sucesso ou de erro, sai no idioma do app:
+o Life Board manda o idioma em `POST /api/google/connect?language=pt|en`. Sem ele, vale
+o primeiro idioma aceito no `Accept-Language` do navegador, e por fim o inglês.
 
 Se você negar o acesso ou desmarcar a permissão da agenda, o navegador mostra uma página de erro e o app volta a
 oferecer **Conectar Google Agenda**. O navegador tem até 10 minutos para responder.
